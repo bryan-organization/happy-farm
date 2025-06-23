@@ -1,0 +1,10 @@
+# Happy Farm
+
+this app aims to controll all gama bots, so only one bluestack instance is need for all bot, and all game bot can start and close automatically
+
+### Folder structure
+- the folder structure should be like:
+  - happy-farm/
+  - blue-arvhive-bot/
+  - azur-lane-bit/
+  - ... (other bots)
