@@ -10,14 +10,26 @@ import logging
 import sys
 import signal
 from constants import MONITORING_INTERVAL_SECONDS, LOG_FILE, LOG_LEVEL
-
+from database import DatabaseManager
+from service.bot_http_service import get_bot_service
 
 class HappyFarm:
+
+    configs = None
+    bot_http_service = None
+
     def __init__(self):
         self.running = True
         self.monitoring_interval = MONITORING_INTERVAL_SECONDS
         self.setup_logging()
         self.setup_signal_handlers()
+        self.setup_database()
+        self.configs = self.db.get_all_configs()
+        self.bot_http_service = get_bot_service()
+        # Log current configurations
+        self.logger.info(f"Loaded {len(self.configs)} bot configurations")
+        for config in self.configs:
+            self.logger.info(f"  - {config['config_name']}: {config['app_name']} (Port: {config['port']})")
         
     def setup_logging(self):
         """Setup logging configuration"""
@@ -30,6 +42,17 @@ class HappyFarm:
             ]
         )
         self.logger = logging.getLogger('HappyFarm')
+        
+    def setup_database(self):
+        """Setup database and initialize with default configurations"""
+        try:
+            self.db = DatabaseManager()
+            self.db.insert_default_configs()
+            self.logger.info("Database initialized successfully")
+                
+        except Exception as e:
+            self.logger.error(f"Failed to initialize database: {e}")
+            raise
         
     def setup_signal_handlers(self):
         """Setup signal handlers for graceful shutdown"""
@@ -46,11 +69,74 @@ class HappyFarm:
         current_time = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         self.logger.info(f"[{current_time}] Happy Farm is monitoring game bots...")
         
-        # TODO: Add actual bot monitoring logic here
-        # - Check azur-lane-bot status
-        # - Check blue-archive-bot status
-        # - Control bot lifecycle
-        # - Handle bot failures/restarts
+        # Get all bot configurations from database
+        try:
+            for config in self.configs:
+                self.logger.info(f"  Checking {config['config_name']} ({config['app_name']}) on port {config['port']}")
+                
+                # Check if this is not a default app and if it's within scheduled time
+                if not config['default_app']:
+                    is_within_schedule = self.is_within_scheduled_time(config)
+                    schedule_status = "ACTIVE" if is_within_schedule else "INACTIVE"
+                    self.logger.info(f"    Schedule status: {schedule_status}")
+                    
+                    if is_within_schedule:
+                        self.logger.info(f"    {config['config_name']} should be running now")
+                        # TODO: Check if bot is actually running and start if needed
+                    else:
+                        self.logger.info(f"    {config['config_name']} is outside scheduled time")
+                        # TODO: Check if bot is running and stop if needed
+                
+                # TODO: Add actual bot monitoring logic here
+                # - Check if bot process is running
+                # - Check bot health via API endpoint
+                # - Handle bot lifecycle (start/stop/restart)
+                
+        except Exception as e:
+            self.logger.error(f"Error monitoring bots: {e}")
+            
+    def is_within_scheduled_time(self, config):
+        """Check if current time is within the bot's scheduled running time"""
+        try:
+            # Get current time
+            now = datetime.datetime.now()
+            current_time = now.time()
+            
+            # Parse daily start time
+            start_time_str = config['daily_start_time']
+            
+            # Skip if start time is not in proper format (like "HH:ii" placeholder)
+            if ':' not in start_time_str or start_time_str == "HH:ii":
+                self.logger.debug(f"    Invalid start time format: {start_time_str}")
+                return False
+                
+            # Parse start time (format: "HH:MM")
+            start_hour, start_minute = map(int, start_time_str.split(':'))
+            start_time = datetime.time(start_hour, start_minute)
+            
+            # Calculate end time by adding duration
+            duration_minutes = int(config['bot_execute_duration'])
+            start_datetime = datetime.datetime.combine(now.date(), start_time)
+            end_datetime = start_datetime + datetime.timedelta(minutes=duration_minutes)
+            end_time = end_datetime.time()
+            
+            # Handle case where end time goes past midnight
+            if end_datetime.date() > now.date():
+                # End time is next day - check if current time is after start time
+                result = current_time >= start_time
+                if result:
+                    self.logger.debug(f"    Time check: {current_time} >= {start_time} (extends to next day)")
+                return result
+            else:
+                # Normal case - both start and end are same day
+                result = start_time <= current_time <= end_time
+                if result:
+                    self.logger.debug(f"    Time check: {start_time} <= {current_time} <= {end_time}")
+                return result
+                
+        except (ValueError, KeyError) as e:
+            self.logger.error(f"    Error parsing schedule for {config['config_name']}: {e}")
+            return False
         
     def run(self):
         """Main application loop"""
