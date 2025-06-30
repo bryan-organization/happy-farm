@@ -106,6 +106,14 @@ class HappyFarm:
         self.logger.info(f"Received signal {signum}, initiating graceful shutdown...")
         self.running = False
         raise KeyboardInterrupt
+
+    def ensure_bots_up(self):
+        for config in self.configs:
+            if not self.bot_http_service.is_bot_reachable(config['port']):
+                self.logger.info(f"    Bot {config['config_name']} is not reachable, starting it")
+                # TODO: start bot
+            else:
+                self.logger.info(f"    Bot {config['config_name']} is reachable")
         
     def monitor_bots(self):
         bots_within_schedule = []
@@ -215,11 +223,13 @@ class HappyFarm:
         self.logger.info("Happy Farm started - Game Bot Orchestration System")
         self.logger.info(f"Monitoring interval: {self.monitoring_interval} seconds")
         self.logger.info("Monitoring azur-lane-bot and blue-archive-bot...")
-        
+    
+        self.ensure_bots_up()
+
         try:
             while self.running:
                 self.monitor_bots()
-                
+
                 # Sleep for configured interval
                 # for _ in range(self.monitoring_interval):
                 #     if not self.running:
