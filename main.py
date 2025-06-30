@@ -9,6 +9,8 @@ import datetime
 import logging
 import sys
 import signal
+import subprocess
+import os
 from functools import cached_property
 
 from constants import MONITORING_INTERVAL_SECONDS, LOG_FILE, LOG_LEVEL
@@ -111,7 +113,26 @@ class HappyFarm:
         for config in self.configs:
             if not self.bot_http_service.is_bot_reachable(config['port']):
                 self.logger.info(f"    Bot {config['config_name']} is not reachable, starting it")
-                # TODO: start bot
+                try:
+                    script_path = os.path.join("scripts", f"start_{config['config_name']}.bat")
+                    if os.path.exists(script_path):
+                        self.logger.info(f"    Executing {script_path} in a new command window")
+                        # Use start command to open in new window, or use CREATE_NEW_CONSOLE flag
+                        if os.name == 'nt':  # Windows
+                            # Method 1: Use start command to open in new window
+                            subprocess.Popen(['start', 'cmd', '/k', script_path], 
+                                           shell=True,
+                                           cwd=os.getcwd())
+                            self.logger.info(f"    Started bot {config['config_name']} in new command window")
+                        else:  # Unix-like systems
+                            # For Unix systems, try to open in new terminal
+                            subprocess.Popen(['gnome-terminal', '--', 'bash', script_path.replace('.bat', '.sh')],
+                                           cwd=os.getcwd())
+                            self.logger.info(f"    Started bot {config['config_name']} in new terminal")
+                    else:
+                        self.logger.error(f"    Script not found: {script_path}")
+                except Exception as e:
+                    self.logger.error(f"    Error starting bot {config['config_name']}: {e}")
             else:
                 self.logger.info(f"    Bot {config['config_name']} is reachable")
         
