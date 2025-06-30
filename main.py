@@ -43,6 +43,10 @@ class HappyFarm:
         status = self.bot_http_service.get_bot_status(port=config['port'], config_name=config['config_name'])
         return status['is_running']
     
+    def is_bot_crashed(self, config):
+        status = self.bot_http_service.get_bot_status(port=config['port'], config_name=config['config_name'])
+        return status['state_description'] == 'crashed'
+    
     def is_bot_waiting_to_run(self, config):
         status = self.bot_http_service.get_bot_tasks(port=config['port'], config_name=config['config_name'])
         return status['tasks']['pending']['count'] > 0 or status['tasks']['running']['count'] > 0
@@ -64,6 +68,10 @@ class HappyFarm:
     def stop_bot_gracefully_and_start_another_bot(self, config, another_config):
         self.stop_bot_gracefully(config)
         self.bot_http_service.start_bot(port=another_config['port'], config_name=another_config['config_name'])
+
+    def ensure_bot_running(self, config):
+        if not self.is_bot_running(config):
+            self.bot_http_service.start_bot(port=config['port'], config_name=config['config_name'])
 
     def setup_logging(self):
         """Setup logging configuration"""
@@ -100,10 +108,16 @@ class HappyFarm:
         raise KeyboardInterrupt
         
     def monitor_bots(self):
+        bots_within_schedule = []
         """Monitor bot status - placeholder for actual implementation"""
         current_time = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         self.logger.info(f"[{current_time}] Happy Farm is monitoring game bots...")
-        
+        is_default_app_crashed = self.is_bot_crashed(self.default_config)
+        if is_default_app_crashed:
+            self.logger.info(f"    Default app is crashed, tell user")
+            # TODO: tell user
+            return
+
         # Get all bot configurations from database
         try:
             for config in self.configs:
@@ -114,13 +128,22 @@ class HappyFarm:
                 # Check if this is not a default app and if it's within scheduled time
                 if not config['default_app']:
                     is_within_schedule = self.is_within_scheduled_time(config)
+                    if is_within_schedule:
+                        bots_within_schedule.append(config)
+
                     is_bot_running = self.is_bot_running(config)
                     is_bot_waiting_to_run = self.is_bot_waiting_to_run(config)
+                    is_bot_crashed = self.is_bot_crashed(config)
                     schedule_status = "ACTIVE" if is_within_schedule else "INACTIVE"
                     self.logger.info(f"    Schedule status: {schedule_status}")
                     self.logger.info(f"    Bot is_bot_running: {is_bot_running}")
                     self.logger.info(f"    Bot is_bot_waiting_to_run: {is_bot_waiting_to_run}")
                     self.logger.info(f"    Bot is_within_schedule: {is_within_schedule}")
+                    self.logger.info(f"    Bot is_bot_crashed: {is_bot_crashed}")
+
+                    if is_bot_crashed:
+                        self.logger.info(f"    {config['config_name']} is crashed, will not start it")
+                        continue
 
                     if is_within_schedule:
                         if is_bot_running:
@@ -137,7 +160,10 @@ class HappyFarm:
                         self.logger.info(f"    {config['config_name']} is outside scheduled time")
                 else:
                     self.logger.info(f"    {config['config_name']} is default app, skip checking")
-                
+
+            if len(bots_within_schedule) == 0:
+                self.logger.info(f"    No bots are within schedule, start default bot")
+                self.ensure_bot_running(self.default_config)
         except Exception as e:
             self.logger.error(f"Error monitoring bots: {e}")
             
