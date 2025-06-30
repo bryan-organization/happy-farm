@@ -9,12 +9,15 @@ import datetime
 import logging
 import sys
 import signal
+from functools import cached_property
+
 from constants import MONITORING_INTERVAL_SECONDS, LOG_FILE, LOG_LEVEL
 from database import DatabaseManager
 from service.bot_http_service import get_bot_service
 
 class HappyFarm:
 
+    default_config = None
     configs = None
     bot_http_service = None
 
@@ -24,13 +27,17 @@ class HappyFarm:
         self.setup_logging()
         self.setup_signal_handlers()
         self.setup_database()
+        self.default_config = self.db.get_default_config()
         self.configs = self.db.get_all_configs()
         self.bot_http_service = get_bot_service()
         # Log current configurations
         self.logger.info(f"Loaded {len(self.configs)} bot configurations")
         for config in self.configs:
             self.logger.info(f"  - {config['config_name']}: {config['app_name']} (Port: {config['port']})")
-        
+
+    @cached_property
+    def is_default_config_active(self):
+
     def setup_logging(self):
         """Setup logging configuration"""
         logging.basicConfig(
