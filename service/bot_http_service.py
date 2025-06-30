@@ -130,6 +130,13 @@ class BotHttpService:
         
         return response
     
+    def get_bot_tasks(self, port: int, config_name: str) -> Optional[Dict[str, Any]]:
+        params = {
+            "config": config_name,
+        }
+        response = self._make_request("GET", port, "/api/bot/tasks", params=params)
+        return response
+
     def get_bot_status(self, port: int, config_name: str, include_tasks: bool = True) -> Optional[Dict[str, Any]]:
         """
         Get comprehensive bot status
