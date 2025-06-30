@@ -2,6 +2,9 @@
 
 this app aims to controll all gama bots, so only one bluestack instance is need for all bot, and all game bot can start and close automatically
 
+### Todo
+[] if bot stop because of error, stop restarting
+
 ### Folder structure
 - the folder structure should be like:
   - happy-farm/

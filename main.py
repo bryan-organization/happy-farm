@@ -36,7 +36,34 @@ class HappyFarm:
             self.logger.info(f"  - {config['config_name']}: {config['app_name']} (Port: {config['port']})")
 
     @cached_property
-    def is_default_config_active(self):
+    def is_default_app_running(self):
+        return self.is_bot_running(self.default_config)
+    
+    def is_bot_running(self, config):
+        status = self.bot_http_service.get_bot_status(port=config['port'], config_name=config['config_name'])
+        return status['is_running']
+    
+    def is_bot_waiting_to_run(self, config):
+        status = self.bot_http_service.get_bot_tasks(port=config['port'], config_name=config['config_name'])
+        return status['tasks']['pending']['count'] > 0 or status['tasks']['running']['count'] > 0
+
+    def wait_bot_tasks_done(self, config):
+        while 1:
+            if self.is_bot_waiting_to_run(config):
+                self.logger.info(f"    {config['config_name']} is running, waiting for it to finish...")
+                time.sleep(60)
+            else:
+                self.logger.info(f"    {config['config_name']} is not running or have pending tasks, stopping...")
+                break
+        return True
+
+    def stop_bot_gracefully(self, config):
+        self.wait_bot_tasks_done(config)
+        self.bot_http_service.stop_bot(port=config['port'], config_name=config['config_name'])
+
+    def stop_bot_gracefully_and_start_another_bot(self, config, another_config):
+        self.stop_bot_gracefully(config)
+        self.bot_http_service.start_bot(port=another_config['port'], config_name=another_config['config_name'])
 
     def setup_logging(self):
         """Setup logging configuration"""
@@ -70,6 +97,7 @@ class HappyFarm:
         """Handle shutdown signals"""
         self.logger.info(f"Received signal {signum}, initiating graceful shutdown...")
         self.running = False
+        raise KeyboardInterrupt
         
     def monitor_bots(self):
         """Monitor bot status - placeholder for actual implementation"""
@@ -80,24 +108,35 @@ class HappyFarm:
         try:
             for config in self.configs:
                 self.logger.info(f"  Checking {config['config_name']} ({config['app_name']}) on port {config['port']}")
-                
+                port = config['port']
+                config_name = config['config_name']
+
                 # Check if this is not a default app and if it's within scheduled time
                 if not config['default_app']:
                     is_within_schedule = self.is_within_scheduled_time(config)
+                    is_bot_running = self.is_bot_running(config)
+                    is_bot_waiting_to_run = self.is_bot_waiting_to_run(config)
                     schedule_status = "ACTIVE" if is_within_schedule else "INACTIVE"
                     self.logger.info(f"    Schedule status: {schedule_status}")
-                    
+                    self.logger.info(f"    Bot is_bot_running: {is_bot_running}")
+                    self.logger.info(f"    Bot is_bot_waiting_to_run: {is_bot_waiting_to_run}")
+                    self.logger.info(f"    Bot is_within_schedule: {is_within_schedule}")
+
                     if is_within_schedule:
-                        self.logger.info(f"    {config['config_name']} should be running now")
-                        # TODO: Check if bot is actually running and start if needed
+                        if is_bot_running:
+                            self.logger.info(f"    {config['config_name']} is already running, switch back to default bot after tasks done")
+                            self.stop_bot_gracefully_and_start_another_bot(config, self.default_config)
+                            break
+                        elif is_bot_waiting_to_run:
+                            self.logger.info(f"    {config['config_name']} is not running and waiting to run, stop default and start {config['config_name']}...")
+                            self.stop_bot_gracefully_and_start_another_bot(self.default_config, config)
+                        else:
+                            self.logger.info(f"    {config['config_name']} is not running and not waiting to run. Do nothing.")
+                            continue
                     else:
                         self.logger.info(f"    {config['config_name']} is outside scheduled time")
-                        # TODO: Check if bot is running and stop if needed
-                
-                # TODO: Add actual bot monitoring logic here
-                # - Check if bot process is running
-                # - Check bot health via API endpoint
-                # - Handle bot lifecycle (start/stop/restart)
+                else:
+                    self.logger.info(f"    {config['config_name']} is default app, skip checking")
                 
         except Exception as e:
             self.logger.error(f"Error monitoring bots: {e}")
@@ -156,10 +195,10 @@ class HappyFarm:
                 self.monitor_bots()
                 
                 # Sleep for configured interval
-                for _ in range(self.monitoring_interval):
-                    if not self.running:
-                        break
-                    time.sleep(1)
+                # for _ in range(self.monitoring_interval):
+                #     if not self.running:
+                #         break
+                time.sleep(self.monitoring_interval)
                     
         except KeyboardInterrupt:
             self.logger.info("Keyboard interrupt received")
