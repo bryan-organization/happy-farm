@@ -26,16 +26,36 @@ class HappyFarm:
     def __init__(self):
         self.running = True
         self.monitoring_interval = MONITORING_INTERVAL_SECONDS
+        self.config_reload_interval = 300  # 5 minutes in seconds
+        self.last_config_reload_time = time.time()
         self.setup_logging()
         self.setup_signal_handlers()
         self.setup_database()
-        self.default_config = self.db.get_default_config()
-        self.configs = self.db.get_all_configs()
+        self.load_configs()
         self.bot_http_service = get_bot_service()
         # Log current configurations
         self.logger.info(f"Loaded {len(self.configs)} bot configurations")
         for config in self.configs:
             self.logger.info(f"  - {config['config_name']}: {config['app_name']} (Port: {config['port']})")
+
+    def load_configs(self):
+        """Load configurations from database"""
+        self.default_config = self.db.get_default_config()
+        self.configs = self.db.get_all_configs()
+        self.last_config_reload_time = time.time()
+        
+    def reload_configs_if_needed(self):
+        """Reload configs from database if 5 minutes have passed"""
+        current_time = time.time()
+        if current_time - self.last_config_reload_time >= self.config_reload_interval:
+            self.logger.info("Reloading bot configurations from database...")
+            old_config_count = len(self.configs) if self.configs else 0
+            self.load_configs()
+            self.logger.info(f"Configurations reloaded: {old_config_count} -> {len(self.configs)} configs")
+            
+            # Log any new or changed configurations
+            for config in self.configs:
+                self.logger.debug(f"  - {config['config_name']}: {config['app_name']} (Port: {config['port']})")
 
     @cached_property
     def is_default_app_running(self):
@@ -243,12 +263,16 @@ class HappyFarm:
         """Main application loop"""
         self.logger.info("Happy Farm started - Game Bot Orchestration System")
         self.logger.info(f"Monitoring interval: {self.monitoring_interval} seconds")
+        self.logger.info(f"Config reload interval: {self.config_reload_interval} seconds")
         self.logger.info("Monitoring azur-lane-bot and blue-archive-bot...")
     
         self.ensure_bots_up()
 
         try:
             while self.running:
+                # Check if we need to reload configs from database
+                self.reload_configs_if_needed()
+                
                 self.monitor_bots()
 
                 # Sleep for configured interval
