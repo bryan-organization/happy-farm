@@ -4,14 +4,18 @@ REM This script starts the Blue Archive bot with proper virtual environment setu
 
 set BOT_NAME=aas
 set BOT_DIR=blue-archive-bot
-set VENV_DIR=venv
+set VENV_DIR=
 
 echo Starting %BOT_NAME% bot...
 
 REM Get the directory where this script is located
 set SCRIPT_DIR=%~dp0
 REM Navigate to the parent directory (game-bots-orchestration)
-for %%i in ("%SCRIPT_DIR%\..") do set PARENT_DIR=%%~fi
+for %%i in ("%SCRIPT_DIR%\..\..") do set PARENT_DIR=%%~fi
+REM Debug: Print the constructed path
+echo Debug: Script directory: %SCRIPT_DIR%
+echo Debug: Parent directory: %PARENT_DIR%
+echo Debug: Bot directory path: %PARENT_DIR%\%BOT_DIR%
 REM Navigate to the bot directory
 cd /d "%PARENT_DIR%\%BOT_DIR%" 2>nul || (
     echo Error: Cannot find bot directory %BOT_DIR%
@@ -21,8 +25,21 @@ cd /d "%PARENT_DIR%\%BOT_DIR%" 2>nul || (
 
 echo Working directory: %cd%
 
-REM Check if virtual environment exists
-if exist "%VENV_DIR%" (
+REM Check for virtual environment (check both venv and .venv)
+if exist "venv" (
+    set VENV_DIR=venv
+    echo Found virtual environment at: venv
+) else if exist ".venv" (
+    set VENV_DIR=.venv
+    echo Found virtual environment at: .venv
+) else (
+    set VENV_DIR=
+    echo Warning: No virtual environment found (checked venv and .venv)
+    echo Using system Python
+)
+
+REM Activate virtual environment if found
+if not "%VENV_DIR%"=="" (
     echo Activating virtual environment...
     call "%VENV_DIR%\Scripts\activate.bat" || (
         echo Error: Failed to activate virtual environment
@@ -30,9 +47,6 @@ if exist "%VENV_DIR%" (
         exit /b 1
     )
     echo Virtual environment activated
-) else (
-    echo Warning: Virtual environment not found at %VENV_DIR%
-    echo Using system Python
 )
 
 REM Check if gui.py exists

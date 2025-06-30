@@ -37,7 +37,8 @@ class BotHttpService:
     
     def _build_url(self, port: int, endpoint: str) -> str:
         """Build full URL for bot API endpoint"""
-        return f"http://localhost:{port}{endpoint}"
+        # return f"http://localhost:{port}{endpoint}"
+        return f"http://192.168.0.247:{port}{endpoint}"
     
     def _make_request(self, method: str, port: int, endpoint: str, 
                      params: Optional[Dict] = None, 
