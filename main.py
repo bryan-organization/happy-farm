@@ -178,8 +178,8 @@ class HappyFarm:
 
                 # Check if this is not a default app and if it's within scheduled time
                 if not config['default_app']:
+                    is_within_schedule = self.is_within_scheduled_time(config)
                     if config['api_support']:
-                        is_within_schedule = self.is_within_scheduled_time(config)
                         if is_within_schedule:
                             bots_within_schedule.append(config)
 
@@ -211,8 +211,8 @@ class HappyFarm:
                         else:
                             self.logger.info(f"    {config['config_name']} is outside scheduled time")
                     else:
-                        if is_default_app_running:
-                            self.logger.info(f"    Default app is running, stop it")
+                        if is_default_app_running and is_within_schedule:
+                            self.logger.info(f"    config is in schedule and Default app is running, stop it")
                             self.stop_bot_gracefully(self.default_config)
 
                 else:
