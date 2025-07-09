@@ -25,6 +25,7 @@ class DatabaseManager:
                     app_name TEXT NOT NULL,
                     port INTEGER NOT NULL,
                     default_app BOOLEAN NOT NULL DEFAULT 0,
+                    api_support BOOLEAN NOT NULL DEFAULT 1,
                     daily_start_time TEXT NOT NULL,
                     bot_execute_duration TEXT NOT NULL,
                     created_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -53,6 +54,7 @@ class DatabaseManager:
                 "app_name": "Azur Lane",
                 "port": 22267,
                 "default_app": True,
+                "api_support": True,
                 "daily_start_time": "HH:ii",
                 "bot_execute_duration": "60"
             },
@@ -62,6 +64,7 @@ class DatabaseManager:
                 "app_name": "blue archive",
                 "port": 23467,
                 "default_app": False,
+                "api_support": True,
                 "daily_start_time": "07:00",
                 "bot_execute_duration": "60"
             }
@@ -89,14 +92,15 @@ class DatabaseManager:
                 
                 conn.execute("""
                     INSERT INTO bot_config 
-                    (_id, config_name, app_name, port, default_app, daily_start_time, bot_execute_duration)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    (_id, config_name, app_name, port, default_app, api_support, daily_start_time, bot_execute_duration)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
                     config["_id"],
                     config["config_name"],
                     config["app_name"],
                     config["port"],
                     config["default_app"],
+                    config["api_support"],
                     config["daily_start_time"],
                     config["bot_execute_duration"]
                 ))
@@ -191,6 +195,7 @@ class DatabaseManager:
             print(f"  App: {config['app_name']}")
             print(f"  Port: {config['port']}")
             print(f"  Default: {config['default_app']}")
+            print(f"  API Support: {config['api_support']}")
             print(f"  Start Time: {config['daily_start_time']}")
             print(f"  Duration: {config['bot_execute_duration']} minutes")
             print(f"  Created: {config['created_time']}")
