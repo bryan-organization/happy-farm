@@ -179,10 +179,9 @@ class HappyFarm:
                 # Check if this is not a default app and if it's within scheduled time
                 if not config['default_app']:
                     is_within_schedule = self.is_within_scheduled_time(config)
+                    if is_within_schedule:
+                        bots_within_schedule.append(config)
                     if config['api_support']:
-                        if is_within_schedule:
-                            bots_within_schedule.append(config)
-
                         is_bot_running = self.is_bot_running(config)
                         is_bot_waiting_to_run = self.is_bot_waiting_to_run(config)
                         is_bot_crashed = self.is_bot_crashed(config)
