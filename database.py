@@ -28,6 +28,8 @@ class DatabaseManager:
                     api_support BOOLEAN NOT NULL DEFAULT 1,
                     daily_start_time TEXT NOT NULL,
                     bot_execute_duration TEXT NOT NULL,
+                    before_bot_start_script BOOLEAN NOT NULL DEFAULT 0,
+                    after_bot_end_script BOOLEAN NOT NULL DEFAULT 0,
                     created_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
                     update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
                 )
@@ -45,6 +47,26 @@ class DatabaseManager:
             
             conn.commit()
             
+            # Add new columns if they don't exist (for database migration)
+            self._add_columns_if_not_exist(conn)
+    
+    def _add_columns_if_not_exist(self, conn):
+        """Add new columns to existing database if they don't exist"""
+        try:
+            # Check if new columns exist
+            cursor = conn.execute("PRAGMA table_info(bot_config)")
+            columns = [row[1] for row in cursor.fetchall()]
+            
+            if 'before_bot_start_script' not in columns:
+                conn.execute("ALTER TABLE bot_config ADD COLUMN before_bot_start_script BOOLEAN NOT NULL DEFAULT 0")
+                
+            if 'after_bot_end_script' not in columns:
+                conn.execute("ALTER TABLE bot_config ADD COLUMN after_bot_end_script BOOLEAN NOT NULL DEFAULT 0")
+                
+            conn.commit()
+        except sqlite3.Error as e:
+            print(f"Error adding columns: {e}")
+            
     def insert_default_configs(self):
         """Insert default bot configurations if they don't exist"""
         default_configs = [
@@ -56,7 +78,9 @@ class DatabaseManager:
                 "default_app": True,
                 "api_support": True,
                 "daily_start_time": "HH:ii",
-                "bot_execute_duration": "60"
+                "bot_execute_duration": "60",
+                "before_bot_start_script": False,
+                "after_bot_end_script": False
             },
             {
                 "_id": str(uuid.uuid4()),
@@ -66,7 +90,21 @@ class DatabaseManager:
                 "default_app": False,
                 "api_support": True,
                 "daily_start_time": "07:00",
-                "bot_execute_duration": "60"
+                "bot_execute_duration": "60",
+                "before_bot_start_script": False,
+                "after_bot_end_script": False
+            },
+            {
+                "_id": str(uuid.uuid4()),
+                "config_name": "pcr",
+                "app_name": "Princess Connect",
+                "port": 24567,
+                "default_app": False,
+                "api_support": False,
+                "daily_start_time": "08:00",
+                "bot_execute_duration": "60",
+                "before_bot_start_script": True,
+                "after_bot_end_script": True
             }
         ]
         
@@ -92,8 +130,8 @@ class DatabaseManager:
                 
                 conn.execute("""
                     INSERT INTO bot_config 
-                    (_id, config_name, app_name, port, default_app, api_support, daily_start_time, bot_execute_duration)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    (_id, config_name, app_name, port, default_app, api_support, daily_start_time, bot_execute_duration, before_bot_start_script, after_bot_end_script)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
                     config["_id"],
                     config["config_name"],
@@ -102,7 +140,9 @@ class DatabaseManager:
                     config["default_app"],
                     config["api_support"],
                     config["daily_start_time"],
-                    config["bot_execute_duration"]
+                    config["bot_execute_duration"],
+                    config.get("before_bot_start_script", False),
+                    config.get("after_bot_end_script", False)
                 ))
                 conn.commit()
                 return True
@@ -198,6 +238,8 @@ class DatabaseManager:
             print(f"  API Support: {config['api_support']}")
             print(f"  Start Time: {config['daily_start_time']}")
             print(f"  Duration: {config['bot_execute_duration']} minutes")
+            print(f"  Before Start Script: {config.get('before_bot_start_script', False)}")
+            print(f"  After End Script: {config.get('after_bot_end_script', False)}")
             print(f"  Created: {config['created_time']}")
             print(f"  Updated: {config['update_time']}")
             print("-" * 40)

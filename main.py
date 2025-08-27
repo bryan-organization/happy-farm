@@ -28,11 +28,13 @@ class HappyFarm:
         self.monitoring_interval = MONITORING_INTERVAL_SECONDS
         self.config_reload_interval = 300  # 5 minutes in seconds
         self.last_config_reload_time = time.time()
+        self.bot_status_dict = {}  # Dictionary to track bot status
         self.setup_logging()
         self.setup_signal_handlers()
         self.setup_database()
         self.load_configs()
         self.bot_http_service = get_bot_service()
+        self.initialize_bot_status_dict()
         # Log current configurations
         self.logger.info(f"Loaded {len(self.configs)} bot configurations")
         for config in self.configs:
@@ -43,6 +45,38 @@ class HappyFarm:
         self.default_config = self.db.get_default_config()
         self.configs = self.db.get_all_configs()
         self.last_config_reload_time = time.time()
+    
+    def initialize_bot_status_dict(self):
+        """Initialize the bot status dictionary with all configured bots"""
+        for config in self.configs:
+            config_name = config['config_name']
+            self.bot_status_dict[config_name] = {
+                'status': 'off'  # Default status is off
+            }
+        self.logger.info(f"Initialized bot status dictionary for {len(self.bot_status_dict)} bots")
+    
+    def update_bot_status(self, config_name, status):
+        """Update the status of a bot in the status dictionary"""
+        if config_name in self.bot_status_dict:
+            old_status = self.bot_status_dict[config_name]['status']
+            self.bot_status_dict[config_name]['status'] = status
+            self.logger.info(f"Bot status updated: {config_name} {old_status} -> {status}")
+        else:
+            # Add new bot if not exists
+            self.bot_status_dict[config_name] = {'status': status}
+            self.logger.info(f"Added new bot to status dict: {config_name} -> {status}")
+    
+    def get_bot_status_from_dict(self, config_name):
+        """Get the status of a bot from the status dictionary"""
+        if config_name in self.bot_status_dict:
+            return self.bot_status_dict[config_name]['status']
+        return 'unknown'
+    
+    def log_all_bot_status(self):
+        """Log the current status of all bots"""
+        self.logger.info("Current bot status dictionary:")
+        for config_name, status_info in self.bot_status_dict.items():
+            self.logger.info(f"  {config_name}: {status_info['status']}")
         
     def reload_configs_if_needed(self):
         """Reload configs from database if 5 minutes have passed"""
@@ -51,7 +85,6 @@ class HappyFarm:
             self.logger.info("Reloading bot configurations from database...")
             old_config_count = len(self.configs) if self.configs else 0
             self.load_configs()
-            self.logger.info(f"Configurations reloaded: {old_config_count} -> {len(self.configs)} configs")
             
             # Log any new or changed configurations
             for config in self.configs:
@@ -83,17 +116,115 @@ class HappyFarm:
                 break
         return True
 
-    def stop_bot_gracefully(self, config):
+    def stop_bot_gracefully(self, config, execute_after_script=True):
         self.wait_bot_tasks_done(config)
         self.bot_http_service.stop_bot(port=config['port'], config_name=config['config_name'])
+        
+        # Execute after_bot_end script if enabled and status is not already 'off'
+        current_status = self.get_bot_status_from_dict(config['config_name'])
+        if execute_after_script and config['after_bot_end_script'] and current_status != 'off':
+            self.execute_script(config, 'after_bot_end')
+            
+        # Update status dictionary
+        self.update_bot_status(config['config_name'], 'off')
+
+    def force_stop_bot(self, config):
+        self.bot_http_service.stop_bot(port=config['port'], config_name=config['config_name'])
+        
+        # Execute after_bot_end script if enabled and status is not already 'off'
+        current_status = self.get_bot_status_from_dict(config['config_name'])
+        if config['after_bot_end_script'] and current_status != 'off':
+            self.execute_script(config, 'after_bot_end')
+            
+        # Update status dictionary
+        self.update_bot_status(config['config_name'], 'off')
 
     def stop_bot_gracefully_and_start_another_bot(self, config, another_config):
-        self.stop_bot_gracefully(config)
+        # Stop the current bot without executing after script yet
+        self.wait_bot_tasks_done(config)
+        self.bot_http_service.stop_bot(port=config['port'], config_name=config['config_name'])
+        
+        # Execute after_bot_end script if enabled and status is not already 'off'
+        current_status = self.get_bot_status_from_dict(config['config_name'])
+        if config['after_bot_end_script'] and current_status != 'off':
+            self.execute_script(config, 'after_bot_end')
+            
+        # Update status dictionary for stopped bot
+        self.update_bot_status(config['config_name'], 'off')
+        
+        # Execute before_bot_start script if enabled for the bot we're starting and status is not already 'on'
+        another_current_status = self.get_bot_status_from_dict(another_config['config_name'])
+        if another_config['before_bot_start_script'] and another_current_status != 'on':
+            self.execute_script(another_config, 'before_bot_start')
+            
         self.bot_http_service.start_bot(port=another_config['port'], config_name=another_config['config_name'])
+        # Update status dictionary for started bot
+        self.update_bot_status(another_config['config_name'], 'on')
 
     def ensure_bot_running(self, config):
         if not self.is_bot_running(config):
+            # Execute before_bot_start script if enabled and status is not already 'on'
+            current_status = self.get_bot_status_from_dict(config['config_name'])
+            if config['before_bot_start_script'] and current_status != 'on':
+                self.execute_script(config, 'before_bot_start')
+                
             self.bot_http_service.start_bot(port=config['port'], config_name=config['config_name'])
+            # Update status dictionary
+            self.update_bot_status(config['config_name'], 'on')
+
+    def execute_script(self, config, script_type):
+        """Execute a script for the given config and script type (before_bot_start or after_bot_end)"""
+        try:
+            script_filename = f"{script_type}.bat"
+            script_path = os.path.join(os.getcwd(), "scripts", config['config_name'], script_filename)
+            
+            # Check if script exists
+            if not os.path.exists(script_path):
+                self.logger.debug(f"Script not found: {script_path}")
+                return False
+            
+            self.logger.info(f"Executing {script_type} script for {config['config_name']}: {script_path}")
+            
+            # Execute the script
+            if os.name == 'nt':  # Windows
+                result = subprocess.run(
+                    [script_path], 
+                    shell=True, 
+                    capture_output=True, 
+                    text=True, 
+                    timeout=300  # 5 minute timeout
+                )
+            else:  # Unix-like systems
+                # For Unix systems, try .sh extension
+                unix_script_path = script_path.replace('.bat', '.sh')
+                if os.path.exists(unix_script_path):
+                    result = subprocess.run(
+                        ['bash', unix_script_path], 
+                        capture_output=True, 
+                        text=True, 
+                        timeout=300
+                    )
+                else:
+                    self.logger.debug(f"Unix script not found: {unix_script_path}")
+                    return False
+            
+            if result.returncode == 0:
+                self.logger.info(f"Script {script_type} executed successfully for {config['config_name']}")
+                if result.stdout:
+                    self.logger.debug(f"Script output: {result.stdout}")
+                return True
+            else:
+                self.logger.error(f"Script {script_type} failed for {config['config_name']} with return code {result.returncode}")
+                if result.stderr:
+                    self.logger.error(f"Script error: {result.stderr}")
+                return False
+                
+        except subprocess.TimeoutExpired:
+            self.logger.error(f"Script {script_type} for {config['config_name']} timed out")
+            return False
+        except Exception as e:
+            self.logger.error(f"Error executing {script_type} script for {config['config_name']}: {e}")
+            return False
 
     def setup_logging(self):
         """Setup logging configuration"""
@@ -162,6 +293,8 @@ class HappyFarm:
         """Monitor bot status - placeholder for actual implementation"""
         current_time = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         self.logger.info(f"[{current_time}] Happy Farm is monitoring game bots...")
+        # Log current bot status
+        self.log_all_bot_status()
         is_default_app_crashed = self.is_bot_crashed(self.default_config)
         is_default_app_running = self.is_bot_running(self.default_config)
         if is_default_app_crashed:
@@ -178,11 +311,10 @@ class HappyFarm:
 
                 # Check if this is not a default app and if it's within scheduled time
                 if not config['default_app']:
+                    is_within_schedule = self.is_within_scheduled_time(config)
+                    if is_within_schedule:
+                        bots_within_schedule.append(config)
                     if config['api_support']:
-                        is_within_schedule = self.is_within_scheduled_time(config)
-                        if is_within_schedule:
-                            bots_within_schedule.append(config)
-
                         is_bot_running = self.is_bot_running(config)
                         is_bot_waiting_to_run = self.is_bot_waiting_to_run(config)
                         is_bot_crashed = self.is_bot_crashed(config)
@@ -211,9 +343,23 @@ class HappyFarm:
                         else:
                             self.logger.info(f"    {config['config_name']} is outside scheduled time")
                     else:
-                        if is_default_app_running:
-                            self.logger.info(f"    Default app is running, stop it")
-                            self.stop_bot_gracefully(self.default_config)
+                        status = self.get_bot_status_from_dict(config['config_name'])
+                        if is_within_schedule:
+                            self.logger.info(f"    {config['config_name']} is within scheduled time, start it")
+                            if is_default_app_running:
+                                self.logger.info(f"    Default app is running, stop it")
+                                # self.stop_bot_gracefully(self.default_config)
+                                self.force_stop_bot(self.default_config)
+                            # Update status dictionary
+                            if config['before_bot_start_script'] and status != 'on':
+                                self.execute_script(config, 'before_bot_start')
+                            self.update_bot_status(config['config_name'], 'on')
+                        else:
+                            self.logger.info(f"    {config['config_name']} is outside scheduled time, do nothing")
+                            if status == 'on':
+                                self.logger.info(f"    {config['config_name']} time is up and status is on, run after bot end script and mark as off.")
+                                self.execute_script(config, 'after_bot_end')
+                                self.update_bot_status(config['config_name'], 'off')
 
                 else:
                     self.logger.info(f"    {config['config_name']} is default app, skip checking")

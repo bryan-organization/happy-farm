@@ -1,0 +1,1 @@
+"C:\Program Files\NordVPN\nordvpn.exe" -d

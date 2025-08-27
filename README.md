@@ -11,3 +11,8 @@ this app aims to controll all gama bots, so only one bluestack instance is need 
   - blue-arvhive-bot/
   - azur-lane-bit/
   - ... (other bots)
+
+
+alter table bot_config
+    add after_bot_end_script boolean;
+
