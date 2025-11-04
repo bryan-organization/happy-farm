@@ -9,6 +9,8 @@ import datetime
 import json
 from typing import List, Dict, Optional
 
+from type.type import BotConfig
+
 
 class DatabaseManager:
     def __init__(self, db_path: str = "happy_farm.db"):
@@ -151,14 +153,14 @@ class DatabaseManager:
             print(f"Error inserting config: {e}")
             return False
             
-    def get_all_configs(self) -> List[Dict]:
+    def get_all_configs(self) -> List[BotConfig]:
         """Get all bot configurations"""
         with sqlite3.connect(self.db_path) as conn:
             conn.row_factory = sqlite3.Row  # Enable column access by name
             cursor = conn.execute("SELECT * FROM bot_config ORDER BY config_name")
             return [dict(row) for row in cursor.fetchall()]
             
-    def get_config_by_name(self, config_name: str) -> Optional[Dict]:
+    def get_config_by_name(self, config_name: str) -> Optional[BotConfig]:
         """Get a specific bot configuration by name"""
         with sqlite3.connect(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
@@ -169,7 +171,7 @@ class DatabaseManager:
             row = cursor.fetchone()
             return dict(row) if row else None
             
-    def get_default_config(self) -> Optional[Dict]:
+    def get_default_config(self) -> Optional[BotConfig]:
         """Get the default bot configuration"""
         with sqlite3.connect(self.db_path) as conn:
             conn.row_factory = sqlite3.Row

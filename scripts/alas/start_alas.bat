@@ -11,7 +11,7 @@ echo Starting %BOT_NAME% bot...
 REM Get the directory where this script is located
 set SCRIPT_DIR=%~dp0
 REM Navigate to the parent directory (game-bots-orchestration)
-for %%i in ("%SCRIPT_DIR%\..\..") do set PARENT_DIR=%%~fi
+for %%i in ("%SCRIPT_DIR%\..\..\..") do set PARENT_DIR=%%~fi
 REM Debug: Print the constructed path
 echo Debug: Script directory: %SCRIPT_DIR%
 echo Debug: Parent directory: %PARENT_DIR%

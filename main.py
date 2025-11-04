@@ -12,15 +12,18 @@ import signal
 import subprocess
 import os
 from functools import cached_property
+from typing import List
 
 from constants import MONITORING_INTERVAL_SECONDS, LOG_FILE, LOG_LEVEL
 from database import DatabaseManager
 from service.bot_http_service import get_bot_service
+from type.type import BotConfig
+from service.bot_servive import checkBotApiEnabled, restore_custom_changes_and_restart
 
 class HappyFarm:
 
-    default_config = None
-    configs = None
+    default_config: BotConfig = None
+    configs: List[BotConfig] = None
     bot_http_service = None
 
     def __init__(self):
@@ -94,19 +97,19 @@ class HappyFarm:
     def is_default_app_running(self):
         return self.is_bot_running(self.default_config)
     
-    def is_bot_running(self, config):
+    def is_bot_running(self, config: BotConfig) -> bool:
         status = self.bot_http_service.get_bot_status(port=config['port'], config_name=config['config_name'])
         return status['is_running']
     
-    def is_bot_crashed(self, config):
+    def is_bot_crashed(self, config: BotConfig) -> bool:
         status = self.bot_http_service.get_bot_status(port=config['port'], config_name=config['config_name'])
         return status['state_description'] == 'crashed'
     
-    def is_bot_waiting_to_run(self, config):
+    def is_bot_waiting_to_run(self, config: BotConfig) -> bool:
         status = self.bot_http_service.get_bot_tasks(port=config['port'], config_name=config['config_name'])
         return status['tasks']['pending']['count'] > 0 or status['tasks']['running']['count'] > 0
 
-    def wait_bot_tasks_done(self, config):
+    def wait_bot_tasks_done(self, config: BotConfig) -> bool:
         while 1:
             if self.is_bot_waiting_to_run(config):
                 self.logger.info(f"    {config['config_name']} is running, waiting for it to finish...")
@@ -116,7 +119,7 @@ class HappyFarm:
                 break
         return True
 
-    def stop_bot_gracefully(self, config, execute_after_script=True):
+    def stop_bot_gracefully(self, config: BotConfig, execute_after_script: bool = True):
         self.wait_bot_tasks_done(config)
         self.bot_http_service.stop_bot(port=config['port'], config_name=config['config_name'])
         
@@ -128,7 +131,7 @@ class HappyFarm:
         # Update status dictionary
         self.update_bot_status(config['config_name'], 'off')
 
-    def force_stop_bot(self, config):
+    def force_stop_bot(self, config: BotConfig):
         self.bot_http_service.stop_bot(port=config['port'], config_name=config['config_name'])
         
         # Execute after_bot_end script if enabled and status is not already 'off'
@@ -139,7 +142,7 @@ class HappyFarm:
         # Update status dictionary
         self.update_bot_status(config['config_name'], 'off')
 
-    def stop_bot_gracefully_and_start_another_bot(self, config, another_config):
+    def stop_bot_gracefully_and_start_another_bot(self, config: BotConfig, another_config: BotConfig):
         # Stop the current bot without executing after script yet
         self.wait_bot_tasks_done(config)
         self.bot_http_service.stop_bot(port=config['port'], config_name=config['config_name'])
@@ -161,7 +164,7 @@ class HappyFarm:
         # Update status dictionary for started bot
         self.update_bot_status(another_config['config_name'], 'on')
 
-    def ensure_bot_running(self, config):
+    def ensure_bot_running(self, config: BotConfig):
         if not self.is_bot_running(config):
             # Execute before_bot_start script if enabled and status is not already 'on'
             current_status = self.get_bot_status_from_dict(config['config_name'])
@@ -172,7 +175,7 @@ class HappyFarm:
             # Update status dictionary
             self.update_bot_status(config['config_name'], 'on')
 
-    def execute_script(self, config, script_type):
+    def execute_script(self, config: BotConfig, script_type: str) -> bool:
         """Execute a script for the given config and script type (before_bot_start or after_bot_end)"""
         try:
             script_filename = f"{script_type}.bat"
@@ -262,7 +265,7 @@ class HappyFarm:
 
     def ensure_bots_up(self):
         for config in self.configs:
-            if not self.bot_http_service.is_bot_reachable(config['port']):
+            if config['api_support'] and not self.bot_http_service.is_bot_reachable(config['port']):
                 self.logger.info(f"    Bot {config['config_name']} is not reachable, starting it")
                 try:
                     script_path = os.path.join("scripts", config['config_name'], f"start_{config['config_name']}.bat")
@@ -295,6 +298,11 @@ class HappyFarm:
         self.logger.info(f"[{current_time}] Happy Farm is monitoring game bots...")
         # Log current bot status
         self.log_all_bot_status()
+        if checkBotApiEnabled(self.default_config):
+            self.logger.info(f"    Default app API is enabled")
+        else:
+            self.logger.info(f"    Default app API is disabled, restore custom changes and restart it")
+            restore_custom_changes_and_restart(self.default_config)        
         is_default_app_crashed = self.is_bot_crashed(self.default_config)
         is_default_app_running = self.is_bot_running(self.default_config)
         if is_default_app_crashed:
@@ -374,7 +382,7 @@ class HappyFarm:
         except Exception as e:
             self.logger.error(f"Error monitoring bots: {e}")
             
-    def is_within_scheduled_time(self, config):
+    def is_within_scheduled_time(self, config: BotConfig) -> bool:
         """Check if current time is within the bot's scheduled running time"""
         try:
             # Get current time
@@ -445,6 +453,8 @@ class HappyFarm:
             self.logger.error(f"Unexpected error: {e}")
         finally:
             self.logger.info("Happy Farm shutting down...")
+            # log traceback
+            self.logger.error(traceback.format_exc())
 
 
 def main():

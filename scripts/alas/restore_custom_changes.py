@@ -180,7 +180,7 @@ API endpoints for AzurLaneAutoScript bot status monitoring and control.
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 from module.webui.process_manager import ProcessManager
-from module.webui.fake import load_config
+from module.submodule.submodule import load_config
 from module.logger import logger
 from datetime import datetime, time
 
