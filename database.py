@@ -47,6 +47,14 @@ class DatabaseManager:
                 END
             """)
             
+            # Create bot_housekeep_log table
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS bot_housekeep_log (
+                    id INTEGER PRIMARY KEY,
+                    housekeep_date DATE NOT NULL DEFAULT '0000-00-00'
+                )
+            """)
+            
             conn.commit()
             
             # Add new columns if they don't exist (for database migration)
@@ -245,6 +253,28 @@ class DatabaseManager:
             print(f"  Created: {config['created_time']}")
             print(f"  Updated: {config['update_time']}")
             print("-" * 40)
+    
+    def get_bot_housekeep_log(self) -> Optional[Dict]:
+        """Get the bot housekeep log (should be 1 row)"""
+        with sqlite3.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.execute("SELECT * FROM bot_housekeep_log LIMIT 1")
+            row = cursor.fetchone()
+            return dict(row) if row else None
+    
+    def update_bot_housekeep_log(self, housekeep_date: str) -> bool:
+        """Update the bot housekeep log date"""
+        try:
+            with sqlite3.connect(self.db_path) as conn:
+                cursor = conn.execute(
+                    "UPDATE bot_housekeep_log SET housekeep_date = ? WHERE id = 1",
+                    (housekeep_date,)
+                )
+                conn.commit()
+                return cursor.rowcount > 0
+        except sqlite3.Error as e:
+            print(f"Error updating housekeep log: {e}")
+            return False
 
 
 # Convenience function to get database instance

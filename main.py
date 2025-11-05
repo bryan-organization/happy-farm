@@ -11,20 +11,29 @@ import sys
 import signal
 import subprocess
 import os
+import traceback
 from functools import cached_property
 from typing import List
+from dotenv import load_dotenv
 
 from constants import MONITORING_INTERVAL_SECONDS, LOG_FILE, LOG_LEVEL
 from database import DatabaseManager
 from service.bot_http_service import get_bot_service
 from type.type import BotConfig
 from service.bot_servive import checkBotApiEnabled, restore_custom_changes_and_restart
+from service.maa_bot_housekeep_service import housekeep_maa_bot
+
+# Load environment variables from .env file
+load_dotenv()
 
 class HappyFarm:
 
     default_config: BotConfig = None
     configs: List[BotConfig] = None
     bot_http_service = None
+    bot_housekeep_log = None
+    ma_bd2_path = os.getenv('MAA_BD2_PATH')
+    ma_hbr_path = os.getenv('MAA_HBR_PATH')
 
     def __init__(self):
         self.running = True
@@ -36,6 +45,7 @@ class HappyFarm:
         self.setup_signal_handlers()
         self.setup_database()
         self.load_configs()
+        self.load_bot_housekeep_log()
         self.bot_http_service = get_bot_service()
         self.initialize_bot_status_dict()
         # Log current configurations
@@ -48,6 +58,14 @@ class HappyFarm:
         self.default_config = self.db.get_default_config()
         self.configs = self.db.get_all_configs()
         self.last_config_reload_time = time.time()
+    
+    def load_bot_housekeep_log(self):
+        """Load bot housekeep log from database"""
+        self.bot_housekeep_log = self.db.get_bot_housekeep_log()
+        if self.bot_housekeep_log:
+            self.logger.info(f"Loaded bot housekeep log: {self.bot_housekeep_log}")
+        else:
+            self.logger.warning("No bot housekeep log found in database")
     
     def initialize_bot_status_dict(self):
         """Initialize the bot status dictionary with all configured bots"""
@@ -424,7 +442,78 @@ class HappyFarm:
         except (ValueError, KeyError) as e:
             self.logger.error(f"    Error parsing schedule for {config['config_name']}: {e}")
             return False
+
+    def housekeep_maa_bot(self):
+        """Perform housekeeping on MAA bot folders if needed"""
+        # Skip if no housekeep log exists
+        if not self.bot_housekeep_log:
+            self.logger.warning("No bot housekeep log found, skipping housekeep")
+            return
         
+        try:
+            # Get today's date
+            today = datetime.datetime.now().date()
+            
+            # Parse the housekeep_date from database
+            housekeep_date_str = self.bot_housekeep_log.get('housekeep_date', '0000-00-00')
+            
+            # Skip if housekeep_date is invalid
+            if housekeep_date_str == '0000-00-00':
+                self.logger.info("Housekeep date is not set, running housekeep...")
+                housekeep_date = datetime.date(2000, 1, 1)  # Use a date in the past
+            else:
+                # Parse the date (format: YYYY-MM-DD)
+                housekeep_date = datetime.datetime.strptime(housekeep_date_str, '%Y-%m-%d').date()
+            
+            # Check if housekeep_date is equal to or after today
+            if housekeep_date >= today:
+                self.logger.debug(f"Housekeep already done today (last run: {housekeep_date}), skipping")
+                return
+            
+            self.logger.info(f"Running MAA bot housekeep (last run: {housekeep_date})...")
+            
+            # Run housekeep for both MAA paths
+            results = []
+            
+            if self.ma_bd2_path:
+                self.logger.info(f"Housekeeping MAA BD2 path: {self.ma_bd2_path}")
+                try:
+                    result = housekeep_maa_bot(self.ma_bd2_path)
+                    results.append(result)
+                except Exception as e:
+                    self.logger.error(f"Error housekeeping BD2: {e}")
+                    results.append(False)
+            else:
+                self.logger.warning("MAA_BD2_PATH not set, skipping BD2 housekeep")
+            
+            if self.ma_hbr_path:
+                self.logger.info(f"Housekeeping MAA HBR path: {self.ma_hbr_path}")
+                try:
+                    result = housekeep_maa_bot(self.ma_hbr_path)
+                    results.append(result)
+                except Exception as e:
+                    self.logger.error(f"Error housekeeping HBR: {e}")
+                    results.append(False)
+            else:
+                self.logger.warning("MAA_HBR_PATH not set, skipping HBR housekeep")
+            
+            # Check if all results are True
+            if not all(results):
+                raise RuntimeError("Not all housekeep operations completed successfully")
+            
+            # Update the housekeep_date to today and save to database
+            today_str = today.strftime('%Y-%m-%d')
+            if self.db.update_bot_housekeep_log(today_str):
+                self.bot_housekeep_log['housekeep_date'] = today_str
+                self.logger.info(f"Housekeep completed successfully. Updated housekeep_date to {today_str}")
+            else:
+                self.logger.error("Failed to update housekeep_date in database")
+                
+        except Exception as e:
+            self.logger.error(f"Error during MAA bot housekeep: {e}")
+            # Don't raise here to prevent disrupting the main loop
+        
+
     def run(self):
         """Main application loop"""
         self.logger.info("Happy Farm started - Game Bot Orchestration System")
@@ -438,7 +527,7 @@ class HappyFarm:
             while self.running:
                 # Check if we need to reload configs from database
                 self.reload_configs_if_needed()
-                
+                self.housekeep_maa_bot()
                 self.monitor_bots()
 
                 # Sleep for configured interval
