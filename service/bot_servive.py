@@ -6,6 +6,7 @@ import requests
 import logging
 import subprocess
 import os
+import time
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -91,6 +92,8 @@ def restore_custom_changes_and_restart(config: 'BotConfig') -> bool:
         stop_script = os.path.join(scripts_dir, f"stop_{config_name}.bat")
         if os.path.exists(stop_script):
             logger.info(f"Step 1: Stopping bot using {stop_script}")
+            logger.info(f"Sleep before run script")
+            time.sleep(2*60)
             result = subprocess.run(
                 [stop_script],
                 shell=True,
@@ -171,6 +174,8 @@ def restore_custom_changes_and_restart(config: 'BotConfig') -> bool:
             return False
         
         logger.info(f"Restore and restart process completed successfully for {config_name}")
+        logger.info("sleep after restart")
+        time.sleep(1*60)
         return True
         
     except subprocess.TimeoutExpired as e:
