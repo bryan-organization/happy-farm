@@ -160,6 +160,11 @@ class HappyFarm:
         # Update status dictionary
         self.update_bot_status(config['config_name'], 'off')
 
+    def force_start_bot(self, config: BotConfig):
+        self.bot_http_service.start_bot(port=config['port'], config_name=config['config_name'])
+        # Update status dictionary
+        self.update_bot_status(config['config_name'], 'on')
+
     def stop_bot_gracefully_and_start_another_bot(self, config: BotConfig, another_config: BotConfig):
         # Stop the current bot without executing after script yet
         self.wait_bot_tasks_done(config)
@@ -351,18 +356,30 @@ class HappyFarm:
                         self.logger.info(f"    Bot is_within_schedule: {is_within_schedule}")
                         self.logger.info(f"    Bot is_bot_crashed: {is_bot_crashed}")
 
-                        if is_bot_crashed:
-                            self.logger.info(f"    {config['config_name']} is crashed, will not start it")
-                            continue
+                        # if is_bot_crashed:
+                        #     self.logger.info(f"    {config['config_name']} is crashed, will not start it")
+                        #     continue
 
                         if is_within_schedule:
-                            if is_bot_running:
+                            if is_default_app_running:
+                                self.logger.info(f"    Default app is running, force stop it")
+                                self.force_stop_bot(self.default_config)
+                                break                            
+                            if is_bot_crashed:
+                                self.logger.info(f"    {config['config_name']} is crashed, switch back to default bot")
+                                self.force_start_bot(self.default_config)
+                                break
+                            elif is_bot_running:
+                                # because we assume all pending tasks is done and we can switch back to default bot
                                 self.logger.info(f"    {config['config_name']} is already running, switch back to default bot after tasks done")
                                 self.stop_bot_gracefully_and_start_another_bot(config, self.default_config)
                                 break
                             elif is_bot_waiting_to_run:
                                 self.logger.info(f"    {config['config_name']} is not running and waiting to run, stop default and start {config['config_name']}...")
-                                self.stop_bot_gracefully_and_start_another_bot(self.default_config, config)
+                                if is_default_app_crashed:
+                                    self.force_start_bot(config)
+                                else:
+                                    self.stop_bot_gracefully_and_start_another_bot(self.default_config, config)
                             else:
                                 self.logger.info(f"    {config['config_name']} is not running and not waiting to run. Do nothing.")
                                 continue
