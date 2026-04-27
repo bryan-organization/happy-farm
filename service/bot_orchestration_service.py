@@ -1,0 +1,174 @@
+"""
+Bot Orchestration Service - Core business logic for bot management
+Handles bot lifecycle, scheduling, and monitoring
+"""
+
+import time
+import datetime
+import logging
+import subprocess
+import os
+
+from data.database import DatabaseManager
+from data.bot_http_service import BotHttpService
+from service.bot_scheduler import is_within_scheduled_time
+
+
+class BotOrchestrationService:
+
+    def __init__(self, db: DatabaseManager, bot_http: BotHttpService):
+        self.db = db
+        self.bot_http = bot_http
+        self.logger = logging.getLogger('BotOrchestrationService')
+
+        self.default_config = None
+        self.configs = None
+        self.config_reload_interval = 300  # 5 minutes in seconds
+        self.last_config_reload_time = time.time()
+
+        self.load_configs()
+        self.logger.info(f"Loaded {len(self.configs)} bot configurations")
+        for config in self.configs:
+            self.logger.info(f"  - {config['config_name']}: {config['app_name']} (Port: {config['port']})")
+
+    def load_configs(self):
+        """Load configurations from database"""
+        self.default_config = self.db.get_default_config()
+        self.configs = self.db.get_all_configs()
+        self.last_config_reload_time = time.time()
+
+    def reload_configs_if_needed(self):
+        """Reload configs from database if 5 minutes have passed"""
+        current_time = time.time()
+        if current_time - self.last_config_reload_time >= self.config_reload_interval:
+            self.logger.info("Reloading bot configurations from database...")
+            old_config_count = len(self.configs) if self.configs else 0
+            self.load_configs()
+            self.logger.info(f"Configurations reloaded: {old_config_count} -> {len(self.configs)} configs")
+
+            for config in self.configs:
+                self.logger.debug(f"  - {config['config_name']}: {config['app_name']} (Port: {config['port']})")
+
+    def is_bot_running(self, config):
+        status = self.bot_http.get_bot_status(port=config['port'], config_name=config['config_name'])
+        return status['is_running']
+
+    def is_bot_crashed(self, config):
+        status = self.bot_http.get_bot_status(port=config['port'], config_name=config['config_name'])
+        return status['state_description'] == 'crashed'
+
+    def is_bot_waiting_to_run(self, config):
+        status = self.bot_http.get_bot_tasks(port=config['port'], config_name=config['config_name'])
+        return status['tasks']['pending']['count'] > 0 or status['tasks']['running']['count'] > 0
+
+    def wait_bot_tasks_done(self, config):
+        while 1:
+            if self.is_bot_waiting_to_run(config):
+                self.logger.info(f"    {config['config_name']} is running, waiting for it to finish...")
+                time.sleep(60)
+            else:
+                self.logger.info(f"    {config['config_name']} is not running or have pending tasks, stopping...")
+                break
+        return True
+
+    def stop_bot_gracefully(self, config):
+        self.wait_bot_tasks_done(config)
+        self.bot_http.stop_bot(port=config['port'], config_name=config['config_name'])
+
+    def stop_bot_gracefully_and_start_another_bot(self, config, another_config):
+        self.stop_bot_gracefully(config)
+        self.bot_http.start_bot(port=another_config['port'], config_name=another_config['config_name'])
+
+    def ensure_bot_running(self, config):
+        if not self.is_bot_running(config):
+            self.bot_http.start_bot(port=config['port'], config_name=config['config_name'])
+
+    def startup(self):
+        """Ensure all bots are reachable on initial startup"""
+        self.ensure_bots_up()
+
+    def ensure_bots_up(self):
+        for config in self.configs:
+            if not self.bot_http.is_bot_reachable(config['port']):
+                self.logger.info(f"    Bot {config['config_name']} is not reachable, starting it")
+                try:
+                    script_path = os.path.join("scripts", f"start_{config['config_name']}.bat")
+                    if os.path.exists(script_path):
+                        self.logger.info(f"    Executing {script_path} in a new command window")
+                        if os.name == 'nt':  # Windows
+                            subprocess.Popen(['start', 'cmd', '/k', script_path],
+                                           shell=True,
+                                           cwd=os.getcwd())
+                            self.logger.info(f"    Started bot {config['config_name']} in new command window")
+                        else:  # Unix-like systems
+                            subprocess.Popen(['gnome-terminal', '--', 'bash', script_path.replace('.bat', '.sh')],
+                                           cwd=os.getcwd())
+                            self.logger.info(f"    Started bot {config['config_name']} in new terminal")
+                    else:
+                        self.logger.error(f"    Script not found: {script_path}")
+                except Exception as e:
+                    self.logger.error(f"    Error starting bot {config['config_name']}: {e}")
+            else:
+                self.logger.info(f"    Bot {config['config_name']} is reachable")
+
+    def tick(self):
+        """Single iteration of the monitoring loop"""
+        self.reload_configs_if_needed()
+        self.monitor_bots()
+
+    def monitor_bots(self):
+        bots_within_schedule = []
+        current_time = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        self.logger.info(f"[{current_time}] Happy Farm is monitoring game bots...")
+        is_default_app_crashed = self.is_bot_crashed(self.default_config)
+        if is_default_app_crashed:
+            self.logger.info(f"    Default app is crashed, tell user")
+            # TODO: tell user
+            return
+
+        try:
+            for config in self.configs:
+                self.logger.info(f"  Checking {config['config_name']} ({config['app_name']}) on port {config['port']}")
+                port = config['port']
+                config_name = config['config_name']
+
+                if not config['default_app']:
+                    is_within_schedule = is_within_scheduled_time(config)
+                    if is_within_schedule:
+                        bots_within_schedule.append(config)
+
+                    is_bot_running = self.is_bot_running(config)
+                    is_bot_waiting_to_run = self.is_bot_waiting_to_run(config)
+                    is_bot_crashed = self.is_bot_crashed(config)
+                    schedule_status = "ACTIVE" if is_within_schedule else "INACTIVE"
+                    self.logger.info(f"    Schedule status: {schedule_status}")
+                    self.logger.info(f"    Bot is_bot_running: {is_bot_running}")
+                    self.logger.info(f"    Bot is_bot_waiting_to_run: {is_bot_waiting_to_run}")
+                    self.logger.info(f"    Bot is_within_schedule: {is_within_schedule}")
+                    self.logger.info(f"    Bot is_bot_crashed: {is_bot_crashed}")
+
+                    if is_bot_crashed:
+                        self.logger.info(f"    {config['config_name']} is crashed, will not start it")
+                        continue
+
+                    if is_within_schedule:
+                        if is_bot_running:
+                            self.logger.info(f"    {config['config_name']} is already running, switch back to default bot after tasks done")
+                            self.stop_bot_gracefully_and_start_another_bot(config, self.default_config)
+                            break
+                        elif is_bot_waiting_to_run:
+                            self.logger.info(f"    {config['config_name']} is not running and waiting to run, stop default and start {config['config_name']}...")
+                            self.stop_bot_gracefully_and_start_another_bot(self.default_config, config)
+                        else:
+                            self.logger.info(f"    {config['config_name']} is not running and not waiting to run. Do nothing.")
+                            continue
+                    else:
+                        self.logger.info(f"    {config['config_name']} is outside scheduled time")
+                else:
+                    self.logger.info(f"    {config['config_name']} is default app, skip checking")
+
+            if len(bots_within_schedule) == 0:
+                self.logger.info(f"    No bots are within schedule, start default bot")
+                self.ensure_bot_running(self.default_config)
+        except Exception as e:
+            self.logger.error(f"Error monitoring bots: {e}")
