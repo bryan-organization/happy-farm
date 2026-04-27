@@ -4,8 +4,12 @@ Test script for Bot HTTP Service
 Run this to test the HTTP communication with bot APIs
 """
 
-from service.bot_http_service import get_bot_service
-from database import DatabaseManager
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+
+from data.bot_http_service import get_bot_service
+from data.database import DatabaseManager
 import json
 
 

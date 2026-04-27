@@ -4,7 +4,11 @@ Test script for Happy Farm database functionality
 Run this to test and demonstrate the SQLite database operations
 """
 
-from database import DatabaseManager
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+
+from data.database import DatabaseManager
 import json
 
 

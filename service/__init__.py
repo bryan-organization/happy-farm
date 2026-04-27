@@ -1,7 +1,7 @@
 """
-Service Package - HTTP services for Happy Farm bot orchestration
+Service Package - Business logic for Happy Farm bot orchestration
 """
 
-from .bot_http_service import BotHttpService, get_bot_service
+from .bot_orchestration_service import BotOrchestrationService
 
-__all__ = ['BotHttpService', 'get_bot_service'] 
+__all__ = ['BotOrchestrationService']
