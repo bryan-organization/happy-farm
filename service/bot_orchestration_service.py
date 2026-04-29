@@ -89,10 +89,13 @@ class BotOrchestrationService:
 
     def ensure_bots_up(self):
         for config in self.configs:
+            if not config['port']:
+                self.logger.info(f"    Bot {config['config_name']} has no port configured, skipping")
+                continue
             if not self.bot_http.is_bot_reachable(config['port']):
                 self.logger.info(f"    Bot {config['config_name']} is not reachable, starting it")
                 try:
-                    script_path = os.path.join("scripts", f"start_{config['config_name']}.bat")
+                    script_path = os.path.join("scripts", config['config_name'], f"start_{config['config_name']}.bat")
                     if os.path.exists(script_path):
                         self.logger.info(f"    Executing {script_path} in a new command window")
                         if os.name == 'nt':  # Windows

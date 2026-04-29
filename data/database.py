@@ -32,6 +32,7 @@ class DatabaseManager:
                     bot_execute_duration TEXT NOT NULL,
                     before_bot_start_script BOOLEAN NOT NULL DEFAULT 0,
                     after_bot_end_script BOOLEAN NOT NULL DEFAULT 0,
+                    enable BOOLEAN NOT NULL DEFAULT 1,
                     created_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
                     update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
                 )
@@ -72,7 +73,10 @@ class DatabaseManager:
                 
             if 'after_bot_end_script' not in columns:
                 conn.execute("ALTER TABLE bot_config ADD COLUMN after_bot_end_script BOOLEAN NOT NULL DEFAULT 0")
-                
+
+            if 'enable' not in columns:
+                conn.execute("ALTER TABLE bot_config ADD COLUMN enable BOOLEAN NOT NULL DEFAULT 1")
+
             conn.commit()
         except sqlite3.Error as e:
             print(f"Error adding columns: {e}")
@@ -90,7 +94,8 @@ class DatabaseManager:
                 "daily_start_time": "HH:ii",
                 "bot_execute_duration": "60",
                 "before_bot_start_script": False,
-                "after_bot_end_script": False
+                "after_bot_end_script": False,
+                "enable": True
             },
             {
                 "_id": str(uuid.uuid4()),
@@ -102,7 +107,8 @@ class DatabaseManager:
                 "daily_start_time": "07:00",
                 "bot_execute_duration": "60",
                 "before_bot_start_script": False,
-                "after_bot_end_script": False
+                "after_bot_end_script": False,
+                "enable": True
             },
             {
                 "_id": str(uuid.uuid4()),
@@ -114,7 +120,8 @@ class DatabaseManager:
                 "daily_start_time": "08:00",
                 "bot_execute_duration": "60",
                 "before_bot_start_script": True,
-                "after_bot_end_script": True
+                "after_bot_end_script": True,
+                "enable": True
             }
         ]
         
@@ -139,9 +146,9 @@ class DatabaseManager:
                     config["_id"] = str(uuid.uuid4())
                 
                 conn.execute("""
-                    INSERT INTO bot_config 
-                    (_id, config_name, app_name, port, default_app, api_support, daily_start_time, bot_execute_duration, before_bot_start_script, after_bot_end_script)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO bot_config
+                    (_id, config_name, app_name, port, default_app, api_support, daily_start_time, bot_execute_duration, before_bot_start_script, after_bot_end_script, enable)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
                     config["_id"],
                     config["config_name"],
@@ -152,7 +159,8 @@ class DatabaseManager:
                     config["daily_start_time"],
                     config["bot_execute_duration"],
                     config.get("before_bot_start_script", False),
-                    config.get("after_bot_end_script", False)
+                    config.get("after_bot_end_script", False),
+                    config.get("enable", True)
                 ))
                 conn.commit()
                 return True
@@ -165,7 +173,7 @@ class DatabaseManager:
         """Get all bot configurations"""
         with sqlite3.connect(self.db_path) as conn:
             conn.row_factory = sqlite3.Row  # Enable column access by name
-            cursor = conn.execute("SELECT * FROM bot_config ORDER BY config_name")
+            cursor = conn.execute("SELECT * FROM bot_config WHERE enable = 1 ORDER BY config_name")
             return [dict(row) for row in cursor.fetchall()]
             
     def get_config_by_name(self, config_name: str) -> Optional[BotConfig]:
@@ -173,7 +181,7 @@ class DatabaseManager:
         with sqlite3.connect(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.execute(
-                "SELECT * FROM bot_config WHERE config_name = ?",
+                "SELECT * FROM bot_config WHERE config_name = ? AND enable = 1",
                 (config_name,)
             )
             row = cursor.fetchone()
@@ -184,7 +192,7 @@ class DatabaseManager:
         with sqlite3.connect(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.execute(
-                "SELECT * FROM bot_config WHERE default_app = 1 LIMIT 1"
+                "SELECT * FROM bot_config WHERE default_app = 1 AND enable = 1 LIMIT 1"
             )
             row = cursor.fetchone()
             return dict(row) if row else None

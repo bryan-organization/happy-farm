@@ -17,6 +17,7 @@ class BotConfig(TypedDict):
     bot_execute_duration: str
     before_bot_start_script: bool
     after_bot_end_script: bool
+    enable: bool
     created_time: str
     update_time: str
 
