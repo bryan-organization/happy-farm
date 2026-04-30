@@ -9,9 +9,11 @@ import logging
 import subprocess
 import os
 
+from constants import AZUR_LANE_BOT_PATH, BD2_BOT_PATH, HBR_BOT_PATH, GIM_BOT_PATH
 from data.database import DatabaseManager
 from data.bot_http_service import BotHttpService
 from service.bot_scheduler import is_within_scheduled_time
+from service.maa_bot_housekeep_service import housekeep_maa_bot
 
 
 class BotOrchestrationService:
@@ -114,9 +116,26 @@ class BotOrchestrationService:
             else:
                 self.logger.info(f"    Bot {config['config_name']} is reachable")
 
+    def run_housekeep_if_needed(self):
+        """Run MAA bot housekeep once per day"""
+        today = datetime.date.today().strftime('%Y-%m-%d')
+        log = self.db.get_bot_housekeep_log()
+        if log and log.get('housekeep_date') == today:
+            return
+        try:
+            self.logger.info("Running MAA bot housekeep...")
+            housekeep_maa_bot(BD2_BOT_PATH)
+            housekeep_maa_bot(HBR_BOT_PATH)
+            housekeep_maa_bot(GIM_BOT_PATH)
+            self.db.update_bot_housekeep_log(today)
+            self.logger.info("MAA bot housekeep completed")
+        except Exception as e:
+            self.logger.error(f"MAA bot housekeep failed: {e}")
+
     def tick(self):
         """Single iteration of the monitoring loop"""
         self.reload_configs_if_needed()
+        self.run_housekeep_if_needed()
         self.monitor_bots()
 
     def monitor_bots(self):

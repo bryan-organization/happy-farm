@@ -127,6 +127,13 @@ class DatabaseManager:
         
         for config in default_configs:
             self.insert_config(config, skip_if_exists=True)
+
+        # Ensure housekeep log row exists
+        with sqlite3.connect(self.db_path) as conn:
+            cursor = conn.execute("SELECT COUNT(*) FROM bot_housekeep_log")
+            if cursor.fetchone()[0] == 0:
+                conn.execute("INSERT INTO bot_housekeep_log (id, housekeep_date) VALUES (1, '0000-00-00')")
+                conn.commit()
             
     def insert_config(self, config: Dict, skip_if_exists: bool = False) -> bool:
         """Insert a new bot configuration"""

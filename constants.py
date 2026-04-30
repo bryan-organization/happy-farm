@@ -9,6 +9,10 @@ MONITORING_INTERVAL_SECONDS = 60  # How often to check bot status (in seconds)
 # Bot Paths (relative to happy-farm directory)
 AZUR_LANE_BOT_PATH = "../azur-lane-bot"
 BLUE_ARCHIVE_BOT_PATH = "../blue-archive-bot"
+BD2_BOT_PATH = "../brown-dust-2-bot"
+HBR_BOT_PATH = "../heaven-burns-red-bot"
+GIM_BOT_PATH = "../gakueen-idol-master-bot"
+
 
 # Logging Configuration
 LOG_LEVEL = "INFO"
