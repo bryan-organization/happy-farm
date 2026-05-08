@@ -94,27 +94,27 @@ class BotOrchestrationService:
             if not config['port']:
                 self.logger.info(f"    Bot {config['config_name']} has no port configured, skipping")
                 continue
-            if not self.bot_http.is_bot_reachable(config['port']):
-                self.logger.info(f"    Bot {config['config_name']} is not reachable, starting it")
-                try:
-                    script_path = os.path.join("scripts", config['config_name'], f"start_{config['config_name']}.bat")
-                    if os.path.exists(script_path):
-                        self.logger.info(f"    Executing {script_path} in a new command window")
-                        if os.name == 'nt':  # Windows
-                            subprocess.Popen(['start', 'cmd', '/k', script_path],
-                                           shell=True,
-                                           cwd=os.getcwd())
-                            self.logger.info(f"    Started bot {config['config_name']} in new command window")
-                        else:  # Unix-like systems
-                            subprocess.Popen(['gnome-terminal', '--', 'bash', script_path.replace('.bat', '.sh')],
-                                           cwd=os.getcwd())
-                            self.logger.info(f"    Started bot {config['config_name']} in new terminal")
-                    else:
-                        self.logger.error(f"    Script not found: {script_path}")
-                except Exception as e:
-                    self.logger.error(f"    Error starting bot {config['config_name']}: {e}")
-            else:
+            if self.bot_http.is_bot_reachable(config['port']):
                 self.logger.info(f"    Bot {config['config_name']} is reachable")
+                continue
+            self.logger.info(f"    Bot {config['config_name']} is not reachable, starting it")
+            self._start_bot(config)
+
+    def _start_bot(self, config):
+        script_path = os.path.join("scripts", config['config_name'], f"start_{config['config_name']}.bat")
+        if not os.path.exists(script_path):
+            self.logger.error(f"    Script not found: {script_path}")
+            return
+        self.logger.info(f"    Executing {script_path} in a new command window")
+        try:
+            if os.name == 'nt':
+                subprocess.Popen(['start', 'cmd', '/k', script_path], shell=True, cwd=os.getcwd())
+                self.logger.info(f"    Started bot {config['config_name']} in new command window")
+            else:
+                subprocess.Popen(['gnome-terminal', '--', 'bash', script_path.replace('.bat', '.sh')], cwd=os.getcwd())
+                self.logger.info(f"    Started bot {config['config_name']} in new terminal")
+        except Exception as e:
+            self.logger.error(f"    Error starting bot {config['config_name']}: {e}")
 
     def run_housekeep_if_needed(self):
         """Run MAA bot housekeep once per day"""
