@@ -139,76 +139,80 @@ class BotOrchestrationService:
         self.monitor_bots()
 
     def monitor_bots(self):
-        bots_within_schedule = []
         current_time = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         self.logger.info(f"[{current_time}] Happy Farm is monitoring game bots...")
+
         is_default_app_crashed = self.is_bot_crashed(self.default_config)
         if is_default_app_crashed:
-            self.logger.info(f"    Default app is crashed, tell user")
+            self.logger.info("    Default app is crashed, tell user")
             # TODO: tell user
 
-        try:
-            for config in self.configs:
-                self.logger.info(f"  Checking {config['config_name']} ({config['app_name']}) on port {config['port']}")
-                port = config['port']
-                config_name = config['config_name']
+        bots_within_schedule = []
+        for config in self.configs:
+            try:
+                should_break = self._handle_bot(config, is_default_app_crashed, bots_within_schedule)
+            except Exception as e:
+                self.logger.error(f"Error processing {config['config_name']}: {e}")
+                continue
+            if should_break:
+                break
 
-                if not config['default_app']:
-                    is_within_schedule = is_within_scheduled_time(config)
-                    if is_within_schedule:
-                        bots_within_schedule.append(config)
+        if not bots_within_schedule:
+            self.logger.info("    No bots are within schedule, start default bot")
+            if not is_default_app_crashed:
+                self.ensure_bot_running(self.default_config)
 
-                    is_bot_api_support = config['api_support'] == 1
-                    if not is_bot_api_support:
-                        if is_within_schedule:
-                            self.logger.info(f"    {config['config_name']} has no api support, just stop default app")
-                            if not is_default_app_crashed:
-                                self.stop_bot_gracefully(self.default_config)
-                            continue
-                        else:
-                            self.logger.info(f"    {config['config_name']} has no api support and is outside schedule, just do nothing")
-                            continue
+    def _handle_bot(self, config, is_default_app_crashed, bots_within_schedule) -> bool:
+        """Process a single bot config. Returns True if the monitoring loop should stop."""
+        self.logger.info(f"  Checking {config['config_name']} ({config['app_name']}) on port {config['port']}")
 
+        if config['default_app']:
+            self.logger.info(f"    {config['config_name']} is default app, skip checking")
+            return False
 
-                    is_bot_running = self.is_bot_running(config)
-                    is_bot_waiting_to_run = self.is_bot_waiting_to_run(config)
-                    is_bot_crashed = self.is_bot_crashed(config)
-                    schedule_status = "ACTIVE" if is_within_schedule else "INACTIVE"
-                    self.logger.info(f"    Schedule status: {schedule_status}")
-                    self.logger.info(f"    Bot is_bot_running: {is_bot_running}")
-                    self.logger.info(f"    Bot is_bot_waiting_to_run: {is_bot_waiting_to_run}")
-                    self.logger.info(f"    Bot is_within_schedule: {is_within_schedule}")
-                    self.logger.info(f"    Bot is_bot_crashed: {is_bot_crashed}")
+        is_within_schedule = is_within_scheduled_time(config)
+        if is_within_schedule:
+            bots_within_schedule.append(config)
 
-                    if is_bot_crashed:
-                        self.logger.info(f"    {config['config_name']} is crashed, will not start it")
-                        continue
-
-
-
-                    if is_within_schedule:
-                        if is_bot_running:
-                            self.logger.info(f"    {config['config_name']} is already running, switch back to default bot after tasks done")
-                            self.stop_bot_gracefully(config)
-                            if not is_default_app_crashed:
-                                self.bot_http.start_bot(port=self.default_config['port'], config_name=self.default_config['config_name'])
-                            break
-                        elif is_bot_waiting_to_run:
-                            self.logger.info(f"    {config['config_name']} is not running and waiting to run, stop default and start {config['config_name']}...")
-                            if not is_default_app_crashed:
-                                self.stop_bot_gracefully(self.default_config)
-                            self.bot_http.start_bot(port=config['port'], config_name=config['config_name'])
-                        else:
-                            self.logger.info(f"    {config['config_name']} is not running and not waiting to run. Do nothing.")
-                            continue
-                    else:
-                        self.logger.info(f"    {config['config_name']} is outside scheduled time")
-                else:
-                    self.logger.info(f"    {config['config_name']} is default app, skip checking")
-
-            if len(bots_within_schedule) == 0:
-                self.logger.info(f"    No bots are within schedule, start default bot")
+        if not config['api_support']:
+            if is_within_schedule:
+                self.logger.info(f"    {config['config_name']} has no api support, just stop default app")
                 if not is_default_app_crashed:
-                    self.ensure_bot_running(self.default_config)
-        except Exception as e:
-            self.logger.error(f"Error monitoring bots: {e}")
+                    self.stop_bot_gracefully(self.default_config)
+            else:
+                self.logger.info(f"    {config['config_name']} has no api support and is outside schedule, just do nothing")
+            return False
+
+        is_bot_running = self.is_bot_running(config)
+        is_bot_waiting_to_run = self.is_bot_waiting_to_run(config)
+        is_bot_crashed = self.is_bot_crashed(config)
+        self.logger.info(f"    Schedule status: {'ACTIVE' if is_within_schedule else 'INACTIVE'}")
+        self.logger.info(f"    Bot is_bot_running: {is_bot_running}")
+        self.logger.info(f"    Bot is_bot_waiting_to_run: {is_bot_waiting_to_run}")
+        self.logger.info(f"    Bot is_within_schedule: {is_within_schedule}")
+        self.logger.info(f"    Bot is_bot_crashed: {is_bot_crashed}")
+
+        if is_bot_crashed:
+            self.logger.info(f"    {config['config_name']} is crashed, will not start it")
+            return False
+
+        if not is_within_schedule:
+            self.logger.info(f"    {config['config_name']} is outside scheduled time")
+            return False
+
+        if is_bot_running:
+            self.logger.info(f"    {config['config_name']} is already running, switch back to default bot after tasks done")
+            self.stop_bot_gracefully(config)
+            if not is_default_app_crashed:
+                self.bot_http.start_bot(port=self.default_config['port'], config_name=self.default_config['config_name'])
+            return True
+
+        if is_bot_waiting_to_run:
+            self.logger.info(f"    {config['config_name']} is not running and waiting to run, stop default and start {config['config_name']}...")
+            if not is_default_app_crashed:
+                self.stop_bot_gracefully(self.default_config)
+            self.bot_http.start_bot(port=config['port'], config_name=config['config_name'])
+            return False
+
+        self.logger.info(f"    {config['config_name']} is not running and not waiting to run. Do nothing.")
+        return False
