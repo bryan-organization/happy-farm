@@ -159,6 +159,17 @@ class BotOrchestrationService:
                     if is_within_schedule:
                         bots_within_schedule.append(config)
 
+                    is_bot_api_support = config['api_support'] == 1
+                    if not is_bot_api_support:
+                        if is_within_schedule:
+                            self.logger.info(f"    {config['config_name']} has no api support, just stop default app")
+                            self.stop_bot_gracefully(self.default_config)
+                            continue
+                        else:
+                            self.logger.info(f"    {config['config_name']} has no api support and is outside schedule, just do nothing")
+                            continue
+
+
                     is_bot_running = self.is_bot_running(config)
                     is_bot_waiting_to_run = self.is_bot_waiting_to_run(config)
                     is_bot_crashed = self.is_bot_crashed(config)
@@ -172,6 +183,8 @@ class BotOrchestrationService:
                     if is_bot_crashed:
                         self.logger.info(f"    {config['config_name']} is crashed, will not start it")
                         continue
+
+
 
                     if is_within_schedule:
                         if is_bot_running:
