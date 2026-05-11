@@ -9,7 +9,7 @@ import logging
 import subprocess
 import os
 
-from constants import AZUR_LANE_BOT_PATH, BD2_BOT_PATH, HBR_BOT_PATH, GIM_BOT_PATH
+from constants import AZUR_LANE_BOT_PATH, BD2_BOT_PATH, HBR_BOT_PATH, GIM_BOT_PATH, PCR_BOT_PATH
 from data.database import DatabaseManager
 from data.bot_http_service import BotHttpService
 from service.bot_scheduler import is_within_scheduled_time
@@ -127,6 +127,7 @@ class BotOrchestrationService:
             housekeep_maa_bot(BD2_BOT_PATH)
             housekeep_maa_bot(HBR_BOT_PATH)
             housekeep_maa_bot(GIM_BOT_PATH)
+            housekeep_maa_bot(PCR_BOT_PATH)
             self.db.update_bot_housekeep_log(today)
             self.logger.info("MAA bot housekeep completed")
         except Exception as e:

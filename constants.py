@@ -12,6 +12,7 @@ BLUE_ARCHIVE_BOT_PATH = "../blue-archive-bot"
 BD2_BOT_PATH = "../brown-dust-2-bot"
 HBR_BOT_PATH = "../heaven-burns-red-bot"
 GIM_BOT_PATH = "../gakueen-idol-master-bot"
+PCR_BOT_PATH = "../princess-connect-redive-bot"
 
 
 # Logging Configuration
