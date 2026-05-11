@@ -74,6 +74,9 @@ class BotOrchestrationService:
         return True
 
     def stop_bot_gracefully(self, config):
+        if not self.is_bot_running(config):
+            self.logger.info(f"    {config['config_name']} is already stopped, skipping graceful stop")
+            return
         self.wait_bot_tasks_done(config)
         self.bot_http.stop_bot(port=config['port'], config_name=config['config_name'])
 
@@ -148,10 +151,12 @@ class BotOrchestrationService:
             self.logger.info("    Default app is crashed, tell user")
             # TODO: tell user
 
+        is_default_bot_running = self.is_bot_running(self.default_config)
+
         bots_within_schedule = []
         for config in self.configs:
             try:
-                should_break = self._handle_bot(config, is_default_app_crashed, bots_within_schedule)
+                should_break = self._handle_bot(config, is_default_app_crashed, is_default_bot_running, bots_within_schedule)
             except Exception as e:
                 self.logger.error(f"Error processing {config['config_name']}: {e}")
                 continue
@@ -163,7 +168,7 @@ class BotOrchestrationService:
             if not is_default_app_crashed:
                 self.ensure_bot_running(self.default_config)
 
-    def _handle_bot(self, config, is_default_app_crashed, bots_within_schedule) -> bool:
+    def _handle_bot(self, config, is_default_app_crashed, is_default_bot_running, bots_within_schedule) -> bool:
         """Process a single bot config. Returns True if the monitoring loop should stop."""
         self.logger.info(f"  Checking {config['config_name']} ({config['app_name']}) on port {config['port']}")
 
@@ -178,7 +183,7 @@ class BotOrchestrationService:
         if not config['api_support']:
             if is_within_schedule:
                 self.logger.info(f"    {config['config_name']} has no api support, just stop default app")
-                if not is_default_app_crashed:
+                if not is_default_app_crashed and is_default_bot_running:
                     self.stop_bot_gracefully(self.default_config)
             else:
                 self.logger.info(f"    {config['config_name']} has no api support and is outside schedule, just do nothing")
@@ -210,7 +215,7 @@ class BotOrchestrationService:
 
         if is_bot_waiting_to_run:
             self.logger.info(f"    {config['config_name']} is not running and waiting to run, stop default and start {config['config_name']}...")
-            if not is_default_app_crashed:
+            if not is_default_app_crashed and is_default_bot_running:
                 self.stop_bot_gracefully(self.default_config)
             self.bot_http.start_bot(port=config['port'], config_name=config['config_name'])
             return False
