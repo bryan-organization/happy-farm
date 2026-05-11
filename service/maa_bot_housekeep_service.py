@@ -17,6 +17,41 @@ DAYS_TO_KEEP = 7
 logger = logging.getLogger('MAABotHousekeep')
 
 
+def housekeep_logs(log_dir: str) -> bool:
+    """
+    Remove log files older than DAYS_TO_KEEP from the log directory.
+    Log files are expected to be named YYYY-MM-DD.log.
+    """
+    log_path = Path(log_dir)
+    if not log_path.exists():
+        logger.debug(f"Log directory does not exist: {log_dir}")
+        return True
+
+    now = datetime.now()
+    today_start = datetime(now.year, now.month, now.day)
+    cutoff_date = today_start - timedelta(days=DAYS_TO_KEEP)
+
+    total_removed = 0
+    for file_path in log_path.iterdir():
+        if not file_path.is_file() or file_path.suffix.lower() != '.log':
+            continue
+        try:
+            log_date = datetime.strptime(file_path.stem, '%Y-%m-%d')
+        except ValueError:
+            logger.warning(f"Log file with non-standard name: {file_path.name}, skipping")
+            continue
+        if log_date < cutoff_date:
+            try:
+                file_path.unlink()
+                total_removed += 1
+                logger.info(f"Removed old log file: {file_path.name}")
+            except Exception as e:
+                logger.error(f"Error removing log file {file_path}: {e}")
+
+    logger.info(f"Log housekeep completed: removed {total_removed} old log file(s)")
+    return True
+
+
 def housekeep_maa_bot(folder_path: str) -> bool:
     """
     Clean up old files from MAA bot folders with date-based archiving.

@@ -17,7 +17,7 @@ PCR_BOT_PATH = "../princess-connect-redive-bot"
 
 # Logging Configuration
 LOG_LEVEL = "INFO"
-LOG_FILE = "happy-farm.log"
+LOG_DIR = "./log"
 
 # Bot Management
 MAX_RESTART_ATTEMPTS = 3  # Maximum number of restart attempts for failed bots

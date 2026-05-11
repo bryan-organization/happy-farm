@@ -4,12 +4,14 @@ Happy Farm - Game Bot Orchestration System
 Main application entry point
 """
 
+import os
 import time
 import logging
 import sys
 import signal
+from datetime import datetime
 
-from constants import MONITORING_INTERVAL_SECONDS, LOG_FILE, LOG_LEVEL
+from constants import MONITORING_INTERVAL_SECONDS, LOG_DIR, LOG_LEVEL
 from data.database import DatabaseManager
 from data.bot_http_service import get_bot_service
 from service import BotOrchestrationService
@@ -32,13 +34,14 @@ class Application:
         self.orchestration = BotOrchestrationService(db, bot_http)
 
     def setup_logging(self):
-        """Setup logging configuration"""
+        os.makedirs(LOG_DIR, exist_ok=True)
+        log_file = os.path.join(LOG_DIR, datetime.now().strftime('%Y-%m-%d') + '.log')
         logging.basicConfig(
             level=getattr(logging, LOG_LEVEL),
             format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
             handlers=[
                 logging.StreamHandler(sys.stdout),
-                logging.FileHandler(LOG_FILE)
+                logging.FileHandler(log_file)
             ]
         )
         self.logger = logging.getLogger('HappyFarm')
