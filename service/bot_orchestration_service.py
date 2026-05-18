@@ -245,9 +245,11 @@ class BotOrchestrationService:
 
         if not config['api_support']:
             if is_within_schedule:
-                self.logger.info(f"    {config['config_name']} has no api support, just stop default app")
                 if not is_default_app_crashed and is_default_bot_running:
+                    self.logger.info(f"    {config['config_name']} has no api support, just stop default app")
                     self.stop_bot_gracefully(self.default_config)
+                else:
+                    self.logger.info(f"    {config['config_name']} has no api support but default app is not running or crashed, just do nothing")
             else:
                 self.logger.info(f"    {config['config_name']} has no api support and is outside schedule, just do nothing")
             return False
@@ -277,9 +279,11 @@ class BotOrchestrationService:
             return True
 
         if is_bot_waiting_to_run:
-            self.logger.info(f"    {config['config_name']} is not running and waiting to run, stop default and start {config['config_name']}...")
             if not is_default_app_crashed and is_default_bot_running:
+                self.logger.info(f"    {config['config_name']} is not running and waiting to run, stop default and start {config['config_name']}...")
                 self.stop_bot_gracefully(self.default_config)
+            else:
+                self.logger.info(f"    {config['config_name']} is not running and waiting to run, but default app is not running or crashed, just start {config['config_name']}...")
             self.bot_http.start_bot(port=config['port'], config_name=config['config_name'])
             return False
 
