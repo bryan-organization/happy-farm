@@ -13,7 +13,11 @@ from constants import AZUR_LANE_BOT_PATH, BD2_BOT_PATH, HBR_BOT_PATH, GIM_BOT_PA
 from data.database import DatabaseManager
 from data.bot_http_service import BotHttpService
 from service.bot_scheduler import is_within_scheduled_time
+from service.bot_servive import restore_custom_changes_and_restart
 from service.maa_bot_housekeep_service import housekeep_maa_bot, housekeep_logs
+
+
+MAX_DEFAULT_BOT_RESTORE_ATTEMPTS = 2
 
 
 class BotOrchestrationService:
@@ -27,6 +31,7 @@ class BotOrchestrationService:
         self.configs = None
         self.config_reload_interval = 300  # 5 minutes in seconds
         self.last_config_reload_time = time.time()
+        self.default_bot_restore_attempts = 0
 
         self.load_configs()
         self.logger.info(f"Loaded {len(self.configs)} bot configurations")
@@ -143,9 +148,66 @@ class BotOrchestrationService:
         self.run_housekeep_if_needed()
         self.monitor_bots()
 
+    def _ensure_default_bot_api_reachable(self) -> bool:
+        """Verify default bot API responds. If not, run restore_custom_changes and restart.
+
+        Returns True when the API is reachable (now or after restore), False when
+        the retry budget is exhausted or restore failed.
+        """
+        status = self.bot_http.get_bot_status(
+            port=self.default_config['port'],
+            config_name=self.default_config['config_name'],
+        )
+        if status is not None:
+            if self.default_bot_restore_attempts > 0:
+                self.logger.info(
+                    f"Default bot {self.default_config['config_name']} API recovered, resetting restore counter"
+                )
+            self.default_bot_restore_attempts = 0
+            return True
+
+        if self.default_bot_restore_attempts >= MAX_DEFAULT_BOT_RESTORE_ATTEMPTS:
+            self.logger.error(
+                f"Default bot {self.default_config['config_name']} API unreachable after "
+                f"{self.default_bot_restore_attempts} restore attempts, skipping tick"
+            )
+            return False
+
+        self.default_bot_restore_attempts += 1
+        self.logger.warning(
+            f"Default bot {self.default_config['config_name']} API unreachable, "
+            f"running restore (attempt {self.default_bot_restore_attempts}/{MAX_DEFAULT_BOT_RESTORE_ATTEMPTS})"
+        )
+
+        restored = restore_custom_changes_and_restart(self.default_config)
+        if not restored:
+            self.logger.error(
+                f"restore_custom_changes_and_restart failed for {self.default_config['config_name']}"
+            )
+            return False
+
+        status = self.bot_http.get_bot_status(
+            port=self.default_config['port'],
+            config_name=self.default_config['config_name'],
+        )
+        if status is None:
+            self.logger.error(
+                f"Default bot {self.default_config['config_name']} API still unreachable after restore"
+            )
+            return False
+
+        self.logger.info(
+            f"Default bot {self.default_config['config_name']} API reachable after restore"
+        )
+        self.default_bot_restore_attempts = 0
+        return True
+
     def monitor_bots(self):
         current_time = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         self.logger.info(f"[{current_time}] Happy Farm is monitoring game bots...")
+
+        if not self._ensure_default_bot_api_reachable():
+            return
 
         is_default_app_crashed = self.is_bot_crashed(self.default_config)
         if is_default_app_crashed:

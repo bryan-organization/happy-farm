@@ -9,6 +9,7 @@ import time
 import logging
 import sys
 import signal
+import traceback
 from datetime import datetime
 
 from constants import MONITORING_INTERVAL_SECONDS, LOG_DIR, LOG_LEVEL
@@ -74,10 +75,9 @@ class Application:
             self.logger.info("Keyboard interrupt received")
         except Exception as e:
             self.logger.error(f"Unexpected error: {e}")
+            self.logger.error(traceback.format_exc())
         finally:
             self.logger.info("Happy Farm shutting down...")
-            # log traceback
-            self.logger.error(traceback.format_exc())
 
 
 def main():
