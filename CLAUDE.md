@@ -41,7 +41,7 @@ The system is structured in 3 tiers:
 
 **Data layer** (`data/`)
 - `DatabaseManager` — SQLite (`happy_farm.db`) CRUD for `bot_config` and `bot_housekeep_log` tables. Handles schema migration in `_add_columns_if_not_exist`.
-- `BotHttpService` — singleton HTTP client that talks to bot REST APIs. All bots share the same API contract (`/api/bot/status`, `/api/bot/tasks`, `/api/bot/start`, `/api/bot/stop`). Currently hardcoded to `192.168.0.247` (remote emulator host).
+- `BotHttpService` — singleton HTTP client that talks to bot REST APIs. All bots share the same API contract (`/api/bot/status`, `/api/bot/tasks`, `/api/bot/start`, `/api/bot/stop`). The host comes from `BOT_API_HOST` in `.env` (default `localhost`).
 
 **Types** — `type/type.py` defines `BotConfig` as a `TypedDict`.
 

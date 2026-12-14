@@ -197,3 +197,6 @@ cython_debug/
 .vscode/*
 .venv/*
 .env
+
+# Local database (created on startup)
+happy_farm.db

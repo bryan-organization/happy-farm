@@ -8,6 +8,7 @@ import sys
 import os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
+from constants import BOT_API_HOST
 from data.bot_http_service import get_bot_service
 from data.database import DatabaseManager
 import json
@@ -70,7 +71,7 @@ def test_today_tasks_endpoint():
         else:
             print(f"✗ Bot on port {port} is not reachable")
             print("  Make sure the bot is running and the API server is started")
-            print(f"  Expected URL: http://localhost:{port}/api/bot/today")
+            print(f"  Expected URL: http://{BOT_API_HOST}:{port}/api/bot/today")
 
 
 def test_singleton_pattern():
