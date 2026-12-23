@@ -51,7 +51,8 @@ python -m venv .venv
   is tried again after 15 minutes or more, at most 3 runs in total.
 - **Blue Archive**: the scheduler waits until that bot has no task to do, stops it through its portal, closes its game, does
   the runs, and starts it again. It never stops it in the middle of a task, so while Blue Archive is stuck or waits for
-  maintenance, the others wait too. A Blue Archive bot that you stopped yourself stays stopped.
+  maintenance, the others wait too. A Blue Archive bot that you stopped yourself stays stopped;
+  the scheduler only makes sure for 5 minutes that it is not just starting.
 - **Log**: `records/scheduler.log`.
 
 ### Todo

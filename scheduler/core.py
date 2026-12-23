@@ -17,6 +17,7 @@ log = logging.getLogger("scheduler")
 MAX_ERRORS = 3                              # runs a day that could not finish
 RETRY_AFTER = timedelta(minutes=15)
 RUN_LIMIT_SECONDS = 3 * 3600                # the runner has its own limits, this is for a runner that hangs
+OFF_FOR = timedelta(minutes=5)              # after login or a crash, the supervisor needs time to open that bot
 GIVE_BACK_LIMIT = timedelta(hours=1)        # after that, leave the Blue Archive bot as the user has it
 
 
@@ -77,6 +78,8 @@ class Scheduler:
         self.records, self.bots, self.run, self.ba = records, bots, run, ba
         self.close_ba_game = close_ba_game or (lambda: MuMu(ba.EMULATOR).stop_package(ba.PACKAGE))
         self.not_before: dict[str, datetime] = {}
+        self.off_since: datetime | None = None
+        self.holding = False  # this scheduler stopped the Blue Archive bot
         # A file, so that a scheduler that was killed still gives the emulator back when it starts again
         self.borrowed = records.folder / "blue_archive_stopped"
 
@@ -107,7 +110,14 @@ class Scheduler:
         """Gets the emulator from the Blue Archive bot, but never in the middle of its tasks."""
         state = self.ba.state()
         if state in (self.ba.CLOSED, self.ba.STOPPED):
-            return True
+            if self.holding:
+                return True
+            self.off_since = self.off_since or datetime.now()
+            if datetime.now() - self.off_since >= OFF_FOR:
+                return True
+            _once("The Blue Archive bot is off, making sure it is not just starting")
+            return False
+        self.off_since = None
         if state == self.ba.BUSY:
             _once("Waiting until the Blue Archive bot has finished its tasks")
             return False
@@ -116,6 +126,7 @@ class Scheduler:
         if not self.ba.stop():
             log.error("The Blue Archive bot does not stop, trying again later")
             return False
+        self.holding = True
         try:
             self.close_ba_game()  # frees memory; its bot opens the game again
         except (OSError, subprocess.SubprocessError) as error:
@@ -129,10 +140,12 @@ class Scheduler:
         if state in (self.ba.IDLE, self.ba.BUSY) or (state == self.ba.STOPPED and self.ba.start()):
             log.info("The Blue Archive bot is running again")
             self.borrowed.unlink()
+            self.holding, self.off_since = False, None
         elif datetime.now() - datetime.fromtimestamp(self.borrowed.stat().st_mtime) > GIVE_BACK_LIMIT + timedelta(
                 seconds=RUN_LIMIT_SECONDS):
             log.error("The Blue Archive bot could not be started again, start it in its portal")
             self.borrowed.unlink()
+            self.holding = False
         else:
             _once("The Blue Archive bot does not start yet, trying again")
 

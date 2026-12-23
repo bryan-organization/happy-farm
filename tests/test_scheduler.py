@@ -66,8 +66,31 @@ class SchedulerTest(unittest.TestCase):
             self.records.end_run(run_id, status)
             return {"ok": 0, "failed": 1, "error": 2}[status]
         made = core.Scheduler(self.records, lambda: [self.bot], run, ba, lambda: ba.calls.append("close game"))
-        self.addCleanup(setattr, self, "ran", [])
+        made.off_since = datetime.now() - core.OFF_FOR  # it has been off for long enough
         return made
+
+    def test_waits_after_login_until_blue_archive_had_time_to_open(self):
+        ba = FakeBA(FakeBA.CLOSED)
+        scheduler = self.scheduler(ba)
+        scheduler.off_since = None
+        scheduler.tick()
+        ba.now = ba.STOPPED  # its portal is open, the bot comes a moment later
+        scheduler.tick()
+        self.assertEqual(self.ran, [])
+        ba.now = ba.BUSY
+        scheduler.tick()
+        self.assertIsNone(scheduler.off_since)
+        ba.now = ba.IDLE
+        scheduler.tick()
+        self.assertEqual((self.ran, ba.calls), (["t"], ["stop", "close game", "start"]))
+
+    def test_two_bots_share_one_handover(self):
+        other = SimpleNamespace(id="u", name="Other", emulator_index=0, daily_time=time(0, 0))
+        ba = FakeBA(FakeBA.IDLE)
+        scheduler = self.scheduler(ba)
+        scheduler.bots = lambda: [self.bot, other]
+        scheduler.tick()
+        self.assertEqual((self.ran, ba.calls), (["t", "u"], ["stop", "close game", "start"]))
 
     def test_borrows_the_emulator_runs_once_and_gives_it_back(self):
         ba = FakeBA(FakeBA.IDLE)
