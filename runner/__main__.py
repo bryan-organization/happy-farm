@@ -1,0 +1,95 @@
+"""python -m runner bd2            do every enabled task
+python -m runner bd2 --only PVP 郵件   do these tasks only (the game must be open)
+python -m runner bd2 --check     check settings and the bot's files, no emulator
+python -m runner bd2 --last      show the result of the last run"""
+import argparse
+import logging
+import logging.handlers
+import os
+import sys
+
+from .config import ROOT, ConfigError, load_bot
+
+FOLDER = ROOT / "records"
+
+
+def set_up_log(bot_id: str) -> None:
+    FOLDER.mkdir(exist_ok=True)
+    file = logging.handlers.TimedRotatingFileHandler(FOLDER / f"{bot_id}.log", when="midnight",
+                                                     backupCount=14, encoding="utf-8")
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
+                        datefmt="%Y-%m-%d %H:%M:%S", handlers=[file, logging.StreamHandler(sys.stdout)])
+
+
+def show_last(bot_id: str) -> int:
+    from .records import Records
+    run, rows = Records(FOLDER).last_run(bot_id)
+    if not run:
+        print("No run yet")
+        return 0
+    print(f"{run['started']} to {run['ended'] or '...'}: {run['status']} {run['message']}")
+    for r in rows:
+        again = f" (attempt {r['attempt']})" if r["attempt"] > 1 else ""
+        print(f"  {r['status']:7} {r['seconds'] or 0:6.0f} s  {r['task']}{again} {r['reason']}")
+        if r["error_dir"]:
+            print(f"          {r['error_dir']}")
+    return 0
+
+
+def main() -> int:
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8")
+    parser = argparse.ArgumentParser(prog="python -m runner", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("bot", help="name of a file in bots/, without .toml")
+    parser.add_argument("--only", nargs="+", metavar="TASK")
+    parser.add_argument("--check", action="store_true")
+    parser.add_argument("--last", action="store_true")
+    args = parser.parse_args()
+    if args.last:
+        return show_last(args.bot)
+
+    try:
+        bot = load_bot(args.bot)
+        if args.only:
+            unknown = [n for n in args.only if n not in [t.name for t in bot.tasks]]
+            if unknown:
+                raise ConfigError(f"Not in the task list: {unknown}")
+            tasks = [bot.task(n) for n in args.only]
+        else:
+            tasks = [t for t in bot.tasks if t.enabled]
+    except (ConfigError, KeyError) as error:
+        print(f"Settings problem: {error}", file=sys.stderr)
+        return 2
+
+    from .session import SessionError, check_agent, check_references, load_resource
+    if args.check:
+        try:
+            resource = load_resource(bot, FOLDER / "maa-check")
+            problems = check_references(bot, resource) + check_agent(resource, tasks)
+        except SessionError as error:
+            problems = [str(error)]
+        print("\n".join(problems) or f"{bot.name}: ok, {len(tasks)} tasks enabled")
+        return 2 if problems else 0
+
+    from .emulator import EmulatorError
+    from .farm import Busy, run_bot
+    set_up_log(args.bot)
+    log = logging.getLogger("runner")
+    log.info("%s: %d tasks", bot.name, len(tasks))
+    try:
+        failed = run_bot(bot, tasks, FOLDER)
+    except (Busy, EmulatorError, SessionError) as error:
+        log.error("%s", error)
+        return 2
+    except KeyboardInterrupt:
+        log.warning("Stopped by the user")
+        return 2
+    log.info("Finished: %s", f"failed: {', '.join(failed)}" if failed else "all tasks ok")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    code = main()
+    sys.stdout.flush()
+    os._exit(code)  # a MaaFramework thread that hangs must not keep the process alive

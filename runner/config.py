@@ -1,0 +1,100 @@
+"""Reads bots/<id>.toml and the bot's own assets/interface.json."""
+import json
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+class ConfigError(Exception):
+    pass
+
+
+@dataclass
+class Task:
+    name: str
+    entry: str
+    override: dict
+    limit_seconds: int
+    enabled: bool = True
+    options: dict = field(default_factory=dict)
+
+
+@dataclass
+class Bot:
+    id: str
+    name: str
+    repo: Path
+    package: str
+    resources: list[Path]
+    emulator_index: int
+    stop_packages: list[str]
+    start_task: str
+    end_task: str
+    retries: int
+    tasks: list[Task]
+
+    def task(self, name: str) -> Task:
+        return next(t for t in self.tasks if t.name == name)
+
+
+def merge(target: dict, extra: dict) -> None:
+    """Later values win, field by field, as MaaFramework's own launchers do."""
+    for node, fields in extra.items():
+        target.setdefault(node, {}).update(fields)
+
+
+def build_override(interface: dict, task: dict, chosen: dict) -> tuple[dict, dict]:
+    """Returns the pipeline override and the options in effect."""
+    override: dict = {}
+    merge(override, task.get("pipeline_override", {}))
+    names = task.get("option", [])
+    unknown = set(chosen) - set(names)
+    if unknown:
+        raise ConfigError(f"{task['name']}: no such option {sorted(unknown)}, available: {names}")
+    in_effect = {}
+    for name in names:
+        cases = {c["name"]: c for c in interface["option"][name]["cases"]}
+        pick = chosen.get(name, next(iter(cases)))  # the first case is the default
+        if pick not in cases:
+            raise ConfigError(f"{task['name']}: {name} cannot be {pick!r}, choose from {list(cases)}")
+        merge(override, cases[pick].get("pipeline_override", {}))
+        in_effect[name] = pick
+    return override, in_effect
+
+
+def load_bot(bot_id: str, root: Path = ROOT) -> Bot:
+    path = root / "bots" / f"{bot_id}.toml"
+    if not path.is_file():
+        raise ConfigError(f"No settings file {path}")
+    raw = tomllib.loads(path.read_text(encoding="utf-8"))
+    repo = (root / raw["repo"]).resolve()
+    interface_path = repo / "assets" / "interface.json"
+    if not interface_path.is_file():
+        raise ConfigError(f"Cannot find {interface_path}")
+    interface = json.loads(interface_path.read_text(encoding="utf-8-sig"))
+    known = {t["name"]: t for t in interface["task"]}
+
+    tasks = []
+    for item in raw["task"]:
+        name = item["name"]
+        if name not in known:
+            raise ConfigError(f"No task {name!r} in the bot, available: {list(known)}")
+        override, options = build_override(interface, known[name], item.get("options", {}))
+        limit = item.get("limit_seconds", raw.get("task_limit_seconds", 300))
+        tasks.append(Task(name, known[name]["entry"], override, limit, item.get("enabled", True), options))
+
+    names = [t.name for t in tasks]
+    for key in ("start_task", "end_task"):
+        if raw[key] not in names:
+            raise ConfigError(f"{key} {raw[key]!r} is not in the task list")
+    if len(names) != len(set(names)):
+        raise ConfigError("A task is listed twice")
+
+    resources = [Path(p.replace("{PROJECT_DIR}", str(interface_path.parent)))
+                 for p in interface["resource"][0]["path"]]
+    emulator = raw.get("emulator", {})
+    return Bot(bot_id, raw["name"], repo, raw["package"], resources, emulator.get("index", 0),
+               emulator.get("stop_packages", []), raw["start_task"], raw["end_task"],
+               raw.get("retries", 1), tasks)

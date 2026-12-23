@@ -197,3 +197,5 @@ cython_debug/
 .vscode/*
 .venv/*
 .env
+# results of the runner
+records/

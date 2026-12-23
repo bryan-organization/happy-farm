@@ -1,0 +1,69 @@
+# BrownDust2. Tasks run from top to bottom.
+# Task and option names must match assets/interface.json in the bot's repo.
+
+name = "BrownDust2"
+repo = "../brown-dust-2-bot"                  # from the happy-farm folder
+package = "com.neowizgames.game.browndust2"
+
+start_task = "啟動遊戲"      # also used to restart the game after a failure
+end_task = "結束遊戲"        # always runs last, even after failures
+
+task_limit_seconds = 300    # a task that takes longer is stopped and counts as failed
+retries = 1                 # tries again after restarting the game
+
+[emulator]
+index = 0                   # MuMu instance, shared with Blue Archive
+stop_packages = ["com.mumu.store"]   # its full-screen ads cover the game
+
+[[task]]
+name = "啟動遊戲"
+limit_seconds = 3900        # may have to download game data first
+
+[[task]]
+name = "公會"
+
+[[task]]
+name = "地圖收集"
+enabled = false
+
+[[task]]
+name = "裝備分解"
+
+[[task]]
+name = "裝備煉製"
+
+[[task]]
+name = "活動每日戰鬥"
+
+[[task]]
+name = "PVP"
+limit_seconds = 2700
+[task.options]
+"PVP每場消耗" = "5倍（8場）"
+
+[[task]]
+name = "街機遊戲"
+
+[[task]]
+name = "我的小屋"
+
+[[task]]
+name = "每日結算"
+[task.options]
+"白飯用途" = "史萊姆王國"
+"白飯關卡難度" = "超困難"
+"火炬洞穴" = "風"
+"火炬關卡難度" = "超困難"
+
+[[task]]
+name = "通行證"
+
+[[task]]
+name = "郵件"
+
+[[task]]
+name = "無限抽抽樂"
+enabled = false
+
+[[task]]
+name = "結束遊戲"
