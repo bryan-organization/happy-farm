@@ -9,7 +9,7 @@ Being rewritten in place. The old version is the git tag `v1`, and its files (`m
 |---|---|---|
 | `runner/` | does the daily tasks of a MaaFramework bot and records the result | works for BrownDust2 |
 | `scheduler/` | starts each bot at its daily time, shares the emulator with Blue Archive | works for BrownDust2 |
-| `portal/` | web page for progress and settings, see `v2.md` | not started |
+| `portal/` | web page for progress, settings and errors of all bots | first version, see `v2.md` for the rest |
 
 ### Runner
 
@@ -22,6 +22,7 @@ python -m venv .venv
 .venv/Scripts/python -m runner bd2                    # every enabled task, opens MuMu if it is closed
 .venv/Scripts/python -m runner bd2 --only PVP 郵件    # only these, the game must be open
 .venv/Scripts/python -m runner bd2 --check            # check the settings, no emulator needed
+.venv/Scripts/python -m runner bd2 --check --file x.toml   # check other settings before saving them
 .venv/Scripts/python -m runner bd2 --last             # result of the last run
 .venv/Scripts/python -m unittest discover tests
 ```
@@ -31,7 +32,7 @@ python -m venv .venv
 - **Report for an AI agent**: each failure gets a folder in `records/errors/` with screenshots and `report.md`. Paste `report.md`
   and attach `screen_at_failure.png`. Folders are removed after 30 days.
 - **History**: `records/runs.db` (SQLite), log in `records/<name>.log`. Nothing in `records/` goes to git.
-- **Exit code**: 0 all tasks ok, 1 some failed, 2 could not run.
+- **Exit code**: 0 all tasks ok, 1 some failed, 2 could not run, 3 stopped from the portal.
 - It does not start while the Blue Archive bot is running, because both use MuMu instance 0. Between tasks it checks again
   and stops if that bot was started. The scheduler is what stops and starts that bot.
 - Not supported yet: tasks that need the bot's Python agent (BrownDust2: 無限抽抽樂).
@@ -53,7 +54,33 @@ python -m venv .venv
   the runs, and starts it again. It never stops it in the middle of a task, so while Blue Archive is stuck or waits for
   maintenance, the others wait too. A Blue Archive bot that you stopped yourself stays stopped;
   the scheduler only makes sure for 5 minutes that it is not just starting.
+- **Requests of the portal**: in the tables `request` and `state` of `records/runs.db`. Only the scheduler carries them out, so
+  two bots never use the emulator at once. A run that was stopped or taken back there does not start again before the next
+  daily time. After the scheduler was off for more than 10 minutes, requests from before are not done any more.
 - **Log**: `records/scheduler.log`.
+
+### Portal
+
+```bash
+.venv/Scripts/python -m portal --set-password   # once; also to change it, everyone has to log in again
+.venv/Scripts/python -m portal                  # http://127.0.0.1:23400, keep it running, Ctrl+C stops it
+```
+
+- **Needs the scheduler** for "run now" and "stop". Without it the buttons are off, and everything else still works.
+- **Today** begins at the bot's daily time, as for the scheduler.
+- **Only some tasks**: opens and closes the game around them, and does not count as the daily run.
+- **Settings**: changes only the values in `bots/<name>.toml`, comments stay. The runner's check comes first, and nothing is
+  saved when it finds a problem. The last 50 versions are in `records/settings-backup/`. The order of tasks can only be
+  changed in the file.
+- **Errors**: failed tasks with their report and screenshots, and runs that could not finish with their part of the log.
+  The button copies all of it for an AI agent.
+- **Blue Archive**: shows what it does now and next, and starts or stops its bot through the scheduler. Its API does not
+  tell whether a task worked, so history, errors and settings are in its own portal. A bot that you start in its own
+  portal goes around the scheduler; the runner notices it before its next task and stops.
+- **Access**: it only listens on this PC (127.0.0.1), and every page needs the password. Wrong passwords make it wait
+  longer and longer. Do not open its port in the firewall or router. For a phone, use Tailscale on both and
+  `tailscale serve --bg 23400` on this PC: only your own devices can reach it, with https. Not set up yet.
+- The password's hash is in `records/portal.json`. Lost it? Set a new one.
 
 ### Todo
 [] if bot stop because of error, stop restarting

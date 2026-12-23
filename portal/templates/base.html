@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-Hant-HK">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>{% block title %}Happy Farm{% endblock %}</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+<script src="{{ url_for('static', filename='app.js') }}" defer></script>
+</head>
+<body>
+{% from "parts.html" import post %}
+{% if logged_in %}
+<header><nav>
+<a href="{{ url_for('overview') }}"{% if request.endpoint == 'overview' %} aria-current="page"{% endif %}>總覽</a>
+<a href="{{ url_for('errors') }}"{% if request.endpoint == 'errors' %} aria-current="page"{% endif %}>錯誤</a>
+{{ post(token, url_for('logout'), '登出', 'plain') }}
+</nav></header>
+{% endif %}
+<main>
+{% for kind, message in get_flashed_messages(with_categories=true) %}
+<p class="notice {{ kind }}" role="status">{{ message }}</p>
+{% endfor %}
+{% block body %}{% endblock %}
+</main>
+<dialog id="confirm"><form method="dialog"><p></p>
+<div class="buttons"><button class="main" value="yes">確定</button><button value="">取消</button></div></form></dialog>
+</body>
+</html>

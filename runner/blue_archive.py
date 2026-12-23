@@ -19,18 +19,31 @@ def _call(path: str, method: str = "GET", timeout: int = 15) -> dict:
         return json.load(answer)
 
 
-def state() -> str:
+def details(timeout: int = 15) -> tuple[str, dict]:
+    """The state, and the portal's own answer ({} when it gave none)."""
     try:
-        status = _call("/api/bot/status")
+        status = _call("/api/bot/status", timeout=timeout)
     except (ConnectionError, TimeoutError, ValueError, OSError) as error:
         refused = isinstance(getattr(error, "reason", error), ConnectionRefusedError)
-        return CLOSED if refused else BUSY  # a portal that is slow or broken may still have a bot
+        return (CLOSED if refused else BUSY), {}  # a portal that is slow or broken may still have a bot
     if not status.get("is_running"):
-        return STOPPED
+        return STOPPED, status
     tasks = status.get("tasks", {})
     if "error" in tasks or "running" not in tasks or "pending" not in tasks:
-        return BUSY
-    return BUSY if tasks["running"]["count"] or tasks["pending"]["count"] else IDLE
+        return BUSY, status
+    return (BUSY if tasks["running"]["count"] or tasks["pending"]["count"] else IDLE), status
+
+
+def state() -> str:
+    return details()[0]
+
+
+def is_off() -> bool:
+    """Cheaper than state(): the portal does not have to read its task list."""
+    try:
+        return not _call("/api/bot/status?include_tasks=false").get("is_running", True)
+    except (OSError, ValueError) as error:
+        return isinstance(getattr(error, "reason", error), ConnectionRefusedError)
 
 
 def stop() -> bool:

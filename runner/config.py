@@ -66,8 +66,9 @@ def build_override(interface: dict, task: dict, chosen: dict) -> tuple[dict, dic
     return override, in_effect
 
 
-def load_bot(bot_id: str, root: Path = ROOT) -> Bot:
-    path = root / "bots" / f"{bot_id}.toml"
+def load_bot(bot_id: str, root: Path = ROOT, path: Path | None = None) -> Bot:
+    """path: other settings to try instead of the saved ones."""
+    path = path or root / "bots" / f"{bot_id}.toml"
     if not path.is_file():
         raise ConfigError(f"No settings file {path}")
     raw = tomllib.loads(path.read_text(encoding="utf-8"))

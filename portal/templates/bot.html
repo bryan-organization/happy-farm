@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% from "parts.html" import badge, scheduler_off, run_or_stop %}
+{% block title %}{{ bot.name }} · Happy Farm{% endblock %}
+{% block body %}
+<div id="live">
+<div class="row"><h1>{{ bot.name }}</h1><span class="state {{ bot.state }}">{{ bot.text }}</span></div>
+{{ scheduler_off(alive) }}
+{% if bot.problem %}<p class="notice bad">{{ bot.problem }}</p>{% else %}
+{% if bot.refused %}<p class="notice bad">{{ bot.refused }}</p>{% endif %}
+<div class="buttons">
+{{ run_or_stop(token, bot, alive) }}
+<a class="button" href="{{ url_for('bot_settings', bot_id=bot.id) }}">設定</a>
+</div>
+<h2 class="apart">今日 <small>由 {{ bot.since | clock }} 計起，完成 {{ bot.ok }} / {{ bot.total }}</small></h2>
+<ul class="list card">
+{% for t in bot.tasks %}
+<li><div><span>{{ t.name }}
+{% if t.row and t.row | task_status == 'failed' %}<small class="block bad-text">{{ t.row.reason }}{% if t.row.error_dir %}
+ <a href="{{ url_for('task_error', task_run=t.row.id) }}">睇報告</a>{% endif %}</small>{% endif %}</span>
+<span class="right">{% if t.row %}<small>{{ t.row.started | clock }} {{ t.row.seconds | length_of_time }}</small> {% endif %}{{ badge(t.row | task_status if t.row else none, STATUS) }}</span></div></li>
+{% endfor %}
+</ul>
+{% endif %}
+</div>
+{% if bot.choices %}
+<details class="card">
+<summary>只做部分任務</summary>
+<form method="post" action="{{ url_for('run_now', bot_id=bot.id) }}">
+<input type="hidden" name="token" value="{{ token }}"><input type="hidden" name="some" value="1">
+<p><small>會自動開遊戲同閂遊戲。唔當係今日嘅每日任務，所以到時間都會照做。</small></p>
+{% for c in bot.choices %}
+<label class="check"><input type="checkbox" name="task" value="{{ c.name }}"> {{ c.name }}{% if not c.enabled %} <small>（平時關閉）</small>{% endif %}</label>
+{% endfor %}
+<button class="main"{% if not alive %} disabled{% endif %}>做揀咗嘅任務</button>
+</form>
+</details>
+{% endif %}
+<h2 class="apart">歷史</h2>
+{% if runs %}
+<ul class="list card">
+{% for r in runs %}
+<li><a href="{{ url_for('run', run_id=r.id) }}"><span>{{ r.started | clock }} <small>{{ '全部任務' if r.is_full else '部分任務' }}</small></span>
+{{ badge(r.status, STATUS) }}</a></li>
+{% endfor %}
+</ul>
+{% else %}<p>未做過。</p>{% endif %}
+{% endblock %}

@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import numpy as np
@@ -14,9 +15,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 os.environ["BLUE_ARCHIVE_URL"] = "http://127.0.0.1:1"  # never the real bot
 from runner import blue_archive  # noqa: E402
 from runner.config import ConfigError, load_bot  # noqa: E402
+from runner import farm as farm_module  # noqa: E402
 from runner.farm import Busy, Farm, Lock  # noqa: E402
 from runner.records import Records  # noqa: E402
-from runner.session import Outcome, Step  # noqa: E402
+from runner.session import Outcome, Session, Step, Stopped  # noqa: E402
 
 logging.disable(logging.CRITICAL)
 
@@ -166,6 +168,52 @@ class FarmTest(Base):
         records.start_run("t")
         self.assertEqual(records.db.execute("select status from run where id=?", (first,)).fetchone()[0], "stopped")
         self.assertEqual(records.db.execute("select status from task_run").fetchone()[0], "failed")
+
+    def test_stop_from_the_portal(self):
+        """Through run_bot, with only the emulator and MaaFramework replaced."""
+        folder, closed = self.root / "records", []
+        portal = Records(folder)
+        self.addCleanup(portal.db.close)
+
+        class StoppedSession(FakeSession):
+            def __init__(self, *args):
+                super().__init__({})
+
+            def run(self, task):
+                if task.name == "hunt":
+                    assert not self.should_stop()
+                    portal.ask_stop("t")
+                    assert self.should_stop()
+                    raise Stopped
+                return super().run(task)
+
+        class Emulator(FakeEmulator):
+            adb_path = serial = ""
+
+            def __init__(self, index):
+                pass
+
+            def stop_package(self, package):
+                closed.append(package)
+
+        bot = self.load()
+        with mock.patch.multiple(farm_module, Session=StoppedSession, MuMu=Emulator), self.assertRaises(Stopped):
+            farm_module.run_bot(bot, bot.tasks, folder)
+        run, rows = portal.last_run("t")
+        self.assertEqual((run["status"], closed), ("cancelled", ["p"]))
+        self.assertEqual([(r["task"], r["status"]) for r in rows], [("start", "ok"), ("hunt", "failed")])
+        self.assertEqual(rows[1]["error_dir"], "")  # nothing to repair
+        Lock(folder / "emulator-0.lock").release()  # is free again
+
+    def test_stop_in_the_middle_of_a_task(self):
+        job = SimpleNamespace(done=False)
+        session = Session.__new__(Session)
+        session.watcher = SimpleNamespace(reset=lambda: None, steps=[])
+        session.tasker = SimpleNamespace(post_task=lambda *a: job, post_stop=lambda: setattr(job, "done", True))
+        session.should_stop = lambda: True
+        with self.assertRaises(Stopped):
+            session.run(self.load().task("mail"))
+        self.assertTrue(job.done)
 
     def test_only_one_runner_per_emulator(self):
         lock = Lock(self.root / "e.lock")

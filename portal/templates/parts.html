@@ -1,0 +1,32 @@
+{% macro badge(status, STATUS) %}<span class="badge {{ status or 'none' }}">{{ STATUS.get(status, '未做') }}</span>{% endmacro %}
+
+{% macro scheduler_off(alive) %}{% if not alive %}
+<p class="notice bad">Scheduler 冇開：唔會自動做任務，「即刻做」同「停止」亦用唔到。</p>
+{% endif %}{% endmacro %}
+
+{% macro post(token, action, label, kind='', confirm='', off=false) -%}
+<form method="post" action="{{ action }}"{% if confirm %} data-confirm="{{ confirm }}"{% endif %}>
+<input type="hidden" name="token" value="{{ token }}">
+<button class="{{ kind }}"{% if off %} disabled{% endif %}>{{ label }}</button></form>
+{%- endmacro %}
+
+{% macro run_or_stop(token, bot, alive) %}
+{% if bot.state in ('running', 'waiting') %}
+{{ post(token, url_for('stop', bot_id=bot.id), '停止', 'danger',
+        '停止 ' ~ bot.name ~ '？去到下次每日時間之前，唔會自動再做。', not alive or bot.stopping) }}
+{% else %}
+{{ post(token, url_for('run_now', bot_id=bot.id), '即刻做', 'main',
+        '即刻做 ' ~ bot.name ~ ' 所有已開啟嘅任務？', not alive) }}
+{% endif %}
+{% endmacro %}
+
+{% macro error_list(errors) %}
+<ul class="list card">
+{% for e in errors %}
+<li><a href="{{ url_for('task_error', task_run=e.id) if e.kind == 'task' else url_for('run_error', run_id=e.id) }}">
+<span>{{ e.bot }}：{{ e.title }}{% if e.attempt > 1 %}（第 {{ e.attempt }} 次）{% endif %}
+<small class="block">{{ e.reason }}{% if e.gone %}（報告過咗 30 日，已經刪除）{% endif %}</small></span>
+<small>{{ e.when | clock }}</small></a></li>
+{% endfor %}
+</ul>
+{% endmacro %}

@@ -1,0 +1,390 @@
+"""python -m unittest discover tests     (no emulator needed, never talks to the real bots)"""
+import logging
+import re
+import sys
+import tomllib
+import unittest
+from datetime import datetime, timedelta
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_runner import SETTINGS, Base  # noqa: E402  also sets BLUE_ARCHIVE_URL
+
+from portal import auth, data, settings  # noqa: E402
+from portal.app import create_app  # noqa: E402
+from runner import blue_archive  # noqa: E402
+from runner.config import ROOT  # noqa: E402
+from runner.records import Records  # noqa: E402
+from runner.session import Outcome, Stopped  # noqa: E402
+from werkzeug.security import generate_password_hash  # noqa: E402
+
+logging.disable(logging.CRITICAL)
+PASSWORD = "only for these tests"
+CONFIG = {"password_hash": generate_password_hash(PASSWORD, "pbkdf2:sha256:1"), "secret_key": "test"}
+COMMENTED = SETTINGS.replace('task_limit_seconds = 10', 'task_limit_seconds = 10  # short') \
+    .replace("[[task]]", '[schedule]\nenabled = true\ndaily_time = "00:00"   # after the reset\n\n[[task]]', 1)
+
+
+class Pages(Base):
+    def setUp(self):
+        super().setUp()
+        self.settings(COMMENTED)
+        self.folder = self.root / "records"
+        self.records = Records(self.folder)
+        self.addCleanup(self.records.db.close)
+        self.problem, self.checked = "", []
+        self.ba = (blue_archive.IDLE, {"is_running": True, "tasks": {"waiting": {"count": 1, "tasks": [
+            {"name": "Cafe", "next_run": "2026-12-24 04:00:00"}]}}})
+        self.app = create_app(self.root, self.folder, CONFIG, data.BlueArchive(lambda: self.ba), self.check)
+        self.web = self.app.test_client()
+
+    def check(self, bot_id, file=None, only=()):
+        self.checked.append((file.read_text(encoding="utf-8") if file else "", list(only)))
+        return self.problem
+
+    def token(self, page="/login"):
+        return re.search(r'name="token" value="(\w+)"', self.web.get(page).text)[1]
+
+    def log_in(self, password=PASSWORD):
+        return self.web.post("/login", data={"token": self.token(), "password": password})
+
+    def post(self, path, **form):
+        form.setdefault("token", self.token("/"))
+        return self.web.post(path, data=form, follow_redirects=True)
+
+    def alive(self):
+        self.records.set_state("alive", "")
+
+    def asked(self):
+        return [(r["target"], r["action"], r["tasks"]) for r in self.records.waiting_requests()]
+
+
+class LoginTest(Pages):
+    def test_nothing_is_shown_or_done_without_the_password(self):
+        self.alive()
+        token = self.token()
+        for path in ("/", "/bots/t", "/bots/t/settings", "/errors", "/errors/task/1", "/errors/task/1/a.png", "/runs/1",
+                     "/blue-archive", "/nothing"):
+            self.assertEqual(self.web.get(path).headers.get("Location"), "/login", path)
+        for path in ("/bots/t/run", "/bots/t/stop", "/bots/t/settings", "/blue-archive/start"):
+            self.assertEqual(self.web.post(path, data={"token": token}).headers.get("Location"), "/login", path)
+        self.assertEqual(self.asked(), [])
+
+    def test_every_page_is_behind_the_guard(self):
+        """Also pages that are added later."""
+        for rule in self.app.url_map.iter_rules():
+            if rule.endpoint in ("static", "login"):
+                continue
+            path = re.sub(r"<int:\w+>", "1", rule.rule)
+            path = re.sub(r"<\w+>", "t", path)
+            method = "POST" if "POST" in rule.methods else "GET"
+            self.assertEqual(self.web.open(path, method=method, data={"token": self.token()} if method == "POST" else None)
+                             .headers.get("Location"), "/login", rule)
+
+    def test_login_and_logout(self):
+        self.assertEqual(self.log_in("wrong").headers["Location"], "/login")
+        self.assertEqual(self.web.get("/").status_code, 302)
+        answer = self.log_in()
+        self.assertEqual(answer.headers["Location"], "/")
+        cookie = answer.headers["Set-Cookie"]
+        self.assertIn("HttpOnly", cookie)
+        self.assertIn("SameSite=Lax", cookie)
+        self.assertEqual(self.web.get("/").status_code, 200)
+        self.post("/logout")
+        self.assertEqual(self.web.get("/").status_code, 302)
+
+    def test_cookie_is_secure_behind_https(self):
+        answer = self.web.get("/login", base_url="https://pc.example.ts.net")
+        self.assertIn("Secure", answer.headers["Set-Cookie"])
+
+    def test_other_sites_cannot_press_buttons(self):
+        self.log_in()
+        self.alive()
+        for form in ({}, {"token": "wrong"}, {"token": "錯"}):
+            self.assertEqual(self.web.post("/bots/t/run", data=form).status_code, 400)
+        self.assertEqual(self.asked(), [])
+
+    def test_guessing_gets_slow(self):
+        now = [0.0]
+        gate = auth.Gate(CONFIG["password_hash"], lambda: now[0])
+        for _ in range(gate.FREE_TRIES):
+            self.assertFalse(gate.check("wrong"))
+        self.assertFalse(gate.check(PASSWORD))  # closed, even for the right one
+        now[0] = 31
+        self.assertFalse(gate.check("wrong"))
+        now[0] = 31 + 45
+        self.assertFalse(gate.check(PASSWORD))  # twice as long now
+        now[0] = 31 + 61
+        self.assertTrue(gate.check(PASSWORD))
+        self.assertEqual(gate.wrong, 0)
+
+    def test_saved_password(self):
+        file = self.folder / auth.FILE
+        self.assertIsNone(auth.load(file))
+        auth.save_password(file, PASSWORD)
+        first = auth.load(file)
+        self.assertNotIn(PASSWORD, file.read_text(encoding="utf-8"))
+        self.assertTrue(auth.Gate(first["password_hash"]).check(PASSWORD))
+        auth.save_password(file, PASSWORD)
+        self.assertNotEqual(auth.load(file)["secret_key"], first["secret_key"])
+
+
+class ProgressTest(Pages):
+    def setUp(self):
+        super().setUp()
+        self.log_in()
+
+    def run_of(self, *results, status="ok", full=True, message=""):
+        run_id = self.records.start_run("t", full)
+        for task, ok in results:
+            folder = ""
+            if not ok:
+                folder = self.folder / "errors" / f"2026_{task}"
+                folder.mkdir(parents=True)
+                (folder / "report.md").write_text("# report <b>of</b> " + task, encoding="utf-8")
+                for name in ("screen_1.png", "screen_at_failure.png"):
+                    (folder / name).write_bytes(b"\x89PNG")
+            self.records.end_task(self.records.start_task(run_id, task, 1),
+                                  Outcome(ok, "" if ok else "nothing appeared", 100.0), str(folder))
+        if status:
+            self.records.end_run(run_id, status, message)
+        return run_id
+
+    def test_overview(self):
+        self.run_of(("start", True), ("hunt", False), ("mail", True), status="failed")
+        page = self.web.get("/").text
+        for part in ("Test", "今日完成 2 / 4", "失敗：hunt", "等緊下個任務 2026-12-24 04:00", "Scheduler 冇開"):
+            self.assertIn(part, page)
+        self.alive()
+        self.assertNotIn("Scheduler 冇開", self.web.get("/").text)
+
+    def test_stopped_by_the_user_is_not_a_failure(self):
+        self.run_of(("start", True))
+        run_id = self.records.start_run("t")
+        for task in ("start", "hunt"):
+            self.records.end_task(self.records.start_task(run_id, task, 1), Outcome(False, Stopped.REASON))
+        self.records.end_run(run_id, "cancelled")
+        page = self.web.get("/").text
+        self.assertIn("今日完成 1 / 4", page)
+        self.assertNotIn("失敗", page)
+        for path in ("/bots/t", f"/runs/{run_id}"):
+            self.assertIn("已停止", self.web.get(path).text)
+            self.assertNotIn("失敗", self.web.get(path).text)
+
+    def test_yesterday_is_not_today(self):
+        self.run_of(("mail", True))
+        self.records.db.execute("update task_run set started=?",
+                                ((datetime.now() - timedelta(days=1)).isoformat(sep=" ", timespec="seconds"),))
+        self.assertIn("今日完成 0 / 4", self.web.get("/").text)
+
+    def test_running_task(self):
+        run_id = self.run_of(("start", True), status="")
+        self.records.start_task(run_id, "hunt", 1)
+        self.assertIn("做緊：hunt", self.web.get("/bots/t").text)
+        self.records.ask_stop("t")
+        self.assertIn("停緊", self.web.get("/bots/t").text)
+
+    def test_why_it_waits(self):
+        self.alive()
+        self.records.set_state("waits", '{"t": "ba_busy"}')
+        self.assertIn("等緊 Blue Archive 做完任務", self.web.get("/").text)
+
+    def test_history_and_run(self):
+        run_id = self.run_of(("start", True), ("hunt", False), status="failed", message="failed: hunt")
+        self.assertIn(f"/runs/{run_id}", self.web.get("/bots/t").text)
+        page = self.web.get(f"/runs/{run_id}").text
+        self.assertIn("nothing appeared", page)
+        self.assertIn("2 分鐘", page)
+        self.assertEqual(self.web.get("/runs/99").status_code, 404)
+        self.assertEqual(self.web.get("/bots/nobody").status_code, 404)
+
+    def test_error_report_and_pictures(self):
+        self.run_of(("hunt", False), status="failed")
+        self.assertIn("/errors/task/1", self.web.get("/errors").text)
+        page = self.web.get("/errors/task/1").text
+        self.assertIn("# report &lt;b&gt;of&lt;/b&gt; hunt", page)
+        self.assertIn("2026_hunt", page)  # where the pictures are, for an agent on this PC
+        self.assertLess(page.index("screen_at_failure.png"), page.index("screen_1.png"))
+        with self.web.get("/errors/task/1/screen_1.png") as picture:
+            self.assertEqual(picture.data, b"\x89PNG")
+        for name in ("report.md", "..%2f..%2f..%2fbots%2ft.toml", "..%5c..%5cruns.png", "none.png"):
+            self.assertEqual(self.web.get(f"/errors/task/1/{name}").status_code, 404, name)
+
+    def test_only_folders_with_reports_can_be_read(self):
+        self.run_of(("hunt", False), status="failed")
+        self.records.db.execute("update task_run set error_dir=?", (str(self.root / "bots"),))
+        self.assertEqual(self.web.get("/errors/task/1").status_code, 404)
+
+    def test_removed_report(self):
+        self.run_of(("hunt", False), status="failed")
+        for file in (self.folder / "errors" / "2026_hunt").iterdir():
+            file.unlink()
+        (self.folder / "errors" / "2026_hunt").rmdir()
+        self.assertIn("已經刪除", self.web.get("/errors").text)
+        self.assertIn("已經刪除", self.web.get("/errors/task/1").text)
+
+    def test_run_that_could_not_finish_has_its_log(self):
+        run_id = self.run_of(status="error", message="MuMu 0 was not ready")
+        t = datetime.now()
+        lines = [f"{t - timedelta(hours=1):%Y-%m-%d %H:%M:%S} INFO of an older run",
+                 f"{t:%Y-%m-%d %H:%M:%S} ERROR Unexpected problem", "Traceback (most recent call last):",
+                 f"{t + timedelta(hours=1):%Y-%m-%d %H:%M:%S} INFO of a later run"]
+        (self.folder / "t.log").write_text("\n".join(lines), encoding="utf-8")
+        self.assertIn("MuMu 0 was not ready", self.web.get("/errors").text)
+        page = self.web.get(f"/errors/run/{run_id}").text
+        self.assertIn("Unexpected problem\nTraceback", page)
+        self.assertNotIn("of an older run", page)
+        self.assertNotIn("of a later run", page)
+
+    def test_cancelled_is_not_an_error(self):
+        self.run_of(status="cancelled")
+        self.assertIn("暫時冇錯誤", self.web.get("/errors").text)
+
+    def test_bot_with_broken_settings_does_not_break_the_page(self):
+        self.settings("name = ")
+        for path in ("/", "/bots/t", "/errors"):
+            self.assertEqual(self.web.get(path).status_code, 200)
+        self.assertIn("設定有問題", self.web.get("/").text)
+        self.assertIn("讀唔到設定", self.web.get("/bots/t/settings", follow_redirects=True).text)
+
+    def test_blue_archive_states(self):
+        for state, answer, text in ((blue_archive.CLOSED, {}, "個 portal 冇開"), (blue_archive.BUSY, {}, "冇回應"),
+                                    (blue_archive.STOPPED, {"is_running": False}, "熄咗")):
+            ba = data.BlueArchive(lambda: (state, answer))
+            self.assertIn(text, data.blue_archive_view(self.records, ba)["text"])
+        (self.folder / "blue_archive_stopped").touch()
+        self.assertIn("自動開返", data.blue_archive_view(self.records, ba)["text"])
+
+
+class AskTest(Pages):
+    def setUp(self):
+        super().setUp()
+        self.log_in()
+
+    def test_needs_the_scheduler(self):
+        self.assertIn("Scheduler 冇開，所以冇做到", self.post("/bots/t/run").text)
+        self.assertEqual(self.asked(), [])
+
+    def test_run_and_stop(self):
+        self.alive()
+        self.post("/bots/t/run")
+        self.post("/bots/t/run", some="1", task=["mail", "hunt"])
+        self.post("/bots/t/stop")
+        self.post("/blue-archive/start")
+        self.assertEqual(self.asked(), [("t", "run", "[]"), ("t", "run", '["mail", "hunt"]'), ("t", "stop", "[]"),
+                                        ("blue_archive", "start", "[]")])
+        self.assertEqual(self.checked[1], ("", ["mail", "hunt"]))
+
+    def test_refuses_what_cannot_work(self):
+        self.alive()
+        self.assertIn("未揀任務", self.post("/bots/t/run", some="1").text)
+        self.assertIn("任務清單改咗", self.post("/bots/t/run", some="1", task="nothing").text)
+        self.problem = "hunt: needs the bot's Python agent"
+        self.assertIn("needs the bot", self.post("/bots/t/run").text)
+        self.problem = ""
+        self.records.start_run("t")
+        self.assertIn("已經做緊", self.post("/bots/t/run").text)
+        self.assertEqual(self.post("/blue-archive/explode").status_code, 404)
+        self.assertEqual(self.asked(), [])
+
+
+class SettingsTest(Pages):
+    def setUp(self):
+        super().setUp()
+        self.log_in()
+        self.file = self.root / "bots" / "t.toml"
+
+    def form(self, **changes):
+        page = self.web.get("/bots/t/settings").text
+        form = {"version": re.search(r'name="version" value="(\w+)"', page)[1], "scheduled": "on", "daily_time": "00:00",
+                "limit": "10", "retries": "1", "enabled-1": "on", "enabled-2": "on", "limit-1": "99",
+                "option-1-0": "goblin", "option-1-1": "hard"}
+        form.update({k.replace("_", "-") if k[-1].isdigit() else k: v for k, v in changes.items()})
+        return {k: v for k, v in form.items() if v is not None}
+
+    def raw(self):
+        return tomllib.loads(self.file.read_text(encoding="utf-8"))
+
+    def test_change_and_read_back(self):
+        self.records.end_run(self.records.start_run("t"), "ok")
+        answer = self.post("/bots/t/settings", **self.form(daily_time="23:59", limit="20", enabled_2=None, limit_1="",
+                                                           option_1_0="slime"))
+        self.assertIn("已儲存", answer.text)
+        raw = self.raw()
+        self.assertEqual((raw["schedule"]["daily_time"], raw["task_limit_seconds"]), ("23:59", 20))
+        self.assertEqual((raw["task"][1], raw["task"][2]), ({"name": "hunt", "options": {"where": "slime"}},
+                                                            {"name": "mail", "enabled": False}))
+        text = self.file.read_text(encoding="utf-8")
+        self.assertIn('daily_time = "23:59"   # after the reset', text)
+        self.assertIn("task_limit_seconds = 20  # short", text)
+        page = self.web.get("/bots/t/settings").text
+        self.assertIn('value="23:59"', page)
+        self.assertRegex(page, r'<option selected value="slime">')
+        backup, = (self.folder / "settings-backup").iterdir()
+        self.assertEqual(backup.read_text(encoding="utf-8"), COMMENTED)
+        self.assertEqual(self.checked[0][0], text)  # what was checked is what was saved
+        self.assertEqual(list(self.folder.glob("candidate*")) + list((self.root / "bots").glob("*.tmp")), [])
+
+    def test_nothing_changed(self):
+        before = self.file.read_bytes()
+        self.assertIn("冇嘢改過", self.post("/bots/t/settings", **self.form()).text)
+        self.assertEqual((self.file.read_bytes(), self.checked), (before, []))
+
+    def test_mistakes_are_not_saved(self):
+        before = self.file.read_bytes()
+        for change in ({"daily_time": "25:00"}, {"daily_time": ""}, {"limit": "5"}, {"limit": "abc"}, {"limit": "٣٣"},
+                       {"retries": "9"}, {"limit_1": "99999"}, {"option_1_0": "dragon"}):
+            answer = self.post("/bots/t/settings", **self.form(**change))
+            self.assertEqual(answer.status_code, 409, change)
+        self.problem = "unknown step"
+        answer = self.post("/bots/t/settings", **self.form(limit="77"))
+        self.assertIn("unknown step", answer.text)
+        self.assertIn('value="77"', answer.text)  # what was filled in is still there
+        self.assertEqual(self.file.read_bytes(), before)
+
+    def test_changed_by_someone_else(self):
+        form = self.form(limit="20")
+        self.settings(COMMENTED + "# mine\n")
+        self.assertIn("重新載入", self.post("/bots/t/settings", **form).text)
+        self.assertIn("# mine", self.file.read_text(encoding="utf-8"))
+        self.assertEqual(self.raw()["task_limit_seconds"], 10)
+
+    def test_changed_by_someone_else_during_the_check(self):
+        def check(bot_id, file=None, only=()):
+            self.settings(COMMENTED + "# mine\n")
+            return ""
+        with self.app.test_request_context(), self.assertRaises(settings.SettingsError):
+            settings.save(self.root, self.folder, "t", self.form(limit="20"), check)
+        self.assertIn("# mine", self.file.read_text(encoding="utf-8"))
+
+    def test_first_and_last_task_stay_on(self):
+        self.post("/bots/t/settings", **self.form(limit="20", enabled_0=None, enabled_3=None))
+        self.assertNotIn("enabled", {**self.raw()["task"][0], **self.raw()["task"][3]})
+
+    def test_windows_line_ends_stay(self):
+        self.file.write_bytes(COMMENTED.replace("\n", "\r\n").encode())
+        self.post("/bots/t/settings", **self.form(enabled_2=None))
+        data = self.file.read_bytes()
+        self.assertEqual(data.count(b"\n"), data.count(b"\r\n"))
+        self.assertFalse(self.raw()["task"][2]["enabled"])
+
+    def test_warns_when_it_would_start_at_once(self):
+        self.assertIn("即刻開始", self.post("/bots/t/settings", **self.form(limit="20")).text)
+
+
+@unittest.skipUnless((ROOT / "../brown-dust-2-bot/assets/interface.json").is_file(), "needs the BrownDust2 repo")
+class RealSettingsTest(Base):
+    """The real bots/bd2.toml and the real check. Only reads them."""
+
+    def test_task_that_cannot_run_is_found_before_saving(self):
+        text = settings.file_of(ROOT, "bd2").read_bytes().decode("utf-8")
+        old = settings.read(ROOT, "bd2")
+        new = {**old, "tasks": [{**t, "enabled": True} if t["name"] == "無限抽抽樂" else t for t in old["tasks"]]}
+        file = self.root / "candidate.toml"
+        file.write_bytes(settings.edit(text, old, new).encode("utf-8"))
+        self.assertIn("Python agent", settings.check("bd2", file))
+        self.assertEqual(settings.check("bd2"), "")
+
+
+if __name__ == "__main__":
+    unittest.main()

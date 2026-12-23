@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}登入 · Happy Farm{% endblock %}
+{% block body %}
+<form method="post" class="card login">
+<h1>Happy Farm</h1>
+<input type="hidden" name="token" value="{{ token }}">
+<label for="password">密碼</label>
+<input type="password" id="password" name="password" autocomplete="current-password" required autofocus>
+<button class="main">登入</button>
+</form>
+{% endblock %}

@@ -7,10 +7,12 @@ import logging
 import logging.handlers
 import os
 import sys
+from pathlib import Path
 
 from .config import ROOT, ConfigError, load_bot
 
 FOLDER = ROOT / "records"
+STOPPED = 3  # exit code
 
 
 def set_up_log(bot_id: str) -> None:
@@ -45,12 +47,15 @@ def main() -> int:
     parser.add_argument("--only", nargs="+", metavar="TASK")
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--last", action="store_true")
+    parser.add_argument("--file", type=Path, help="with --check: check this settings file instead of the saved one")
     args = parser.parse_args()
+    if args.file and not args.check:
+        parser.error("--file is only for --check")
     if args.last:
         return show_last(args.bot)
 
     try:
-        bot = load_bot(args.bot)
+        bot = load_bot(args.bot, path=args.file)
         if args.only:
             unknown = [n for n in args.only if n not in [t.name for t in bot.tasks]]
             if unknown:
@@ -58,11 +63,11 @@ def main() -> int:
             tasks = [bot.task(n) for n in args.only]
         else:
             tasks = [t for t in bot.tasks if t.enabled]
-    except (ConfigError, KeyError) as error:
+    except (ConfigError, KeyError, ValueError) as error:
         print(f"Settings problem: {error}", file=sys.stderr)
         return 2
 
-    from .session import SessionError, check_agent, check_references, load_resource
+    from .session import SessionError, Stopped, check_agent, check_references, load_resource
     if args.check:
         try:
             resource = load_resource(bot, FOLDER / "maa-check")
@@ -84,6 +89,12 @@ def main() -> int:
         return 2
     except KeyboardInterrupt:
         log.warning("Stopped by the user")
+        return 2
+    except Stopped:
+        log.warning("Stopped from the portal")
+        return STOPPED
+    except Exception:
+        log.exception("Unexpected problem")  # the portal shows this log
         return 2
     log.info("Finished: %s", f"failed: {', '.join(failed)}" if failed else "all tasks ok")
     return 1 if failed else 0

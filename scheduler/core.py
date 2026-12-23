@@ -1,8 +1,12 @@
 """Decides what to do next. One tick is one decision; __main__ repeats it."""
+import json
 import logging
+import sqlite3
 import subprocess
 import sys
+import threading
 import time
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -19,6 +23,14 @@ RETRY_AFTER = timedelta(minutes=15)
 RUN_LIMIT_SECONDS = 3 * 3600                # the runner has its own limits, this is for a runner that hangs
 OFF_FOR = timedelta(minutes=5)              # after login or a crash, the supervisor needs time to open that bot
 GIVE_BACK_LIMIT = timedelta(hours=1)        # after that, leave the Blue Archive bot as the user has it
+STOP_LIMIT_SECONDS = 120                    # a runner that was asked to stop is ended after that
+FORGET_AFTER = timedelta(minutes=10)        # requests that waited while the scheduler was off for longer
+BLUE_ARCHIVE = "blue_archive"               # target of a request, all others are bot ids
+STOPPED = 3                                 # exit code of the runner
+
+# Why a bot waits. The portal shows these in the user's language.
+WAIT_BUSY, WAIT_OFF, WAIT_NO_STOP, WAIT_EMULATOR = "ba_busy", "ba_off", "ba_does_not_stop", "emulator"
+STARTING = "starting"  # until the runner has written its run
 
 
 def load_bots(root: Path = ROOT) -> list[Bot]:
@@ -51,7 +63,7 @@ def is_due(bot: Bot, records: Records, now: datetime) -> bool:
     if bot.daily_time is None:
         return False
     statuses = records.full_runs_since(bot.id, last_due(bot, now))
-    if any(s in ("ok", "failed", "running") for s in statuses):
+    if any(s in ("ok", "failed", "running", "cancelled") for s in statuses):
         return False  # done: failed tasks were already retried and have a report
     if len(statuses) >= MAX_ERRORS:
         _once(f"{bot.name}: {len(statuses)} runs could not finish, no more tries until the next daily time")
@@ -59,14 +71,22 @@ def is_due(bot: Bot, records: Records, now: datetime) -> bool:
     return True
 
 
-def run_in_process(bot: Bot) -> int:
+def run_in_process(bot: Bot, tasks: list[str], stop_asked: Callable[[], bool]) -> int:
     """A process of its own, so a crash in MaaFramework cannot stop the scheduler."""
-    process = subprocess.Popen([sys.executable, "-m", "runner", bot.id], cwd=ROOT)
+    command = [sys.executable, "-m", "runner", bot.id, *(["--only", *tasks] if tasks else [])]
+    process = subprocess.Popen(command, cwd=ROOT)
+    deadline, stopping = time.monotonic() + RUN_LIMIT_SECONDS, False
     try:
-        return process.wait(RUN_LIMIT_SECONDS)
-    except subprocess.TimeoutExpired:
-        log.error("%s: the runner hangs, stopping it", bot.name)
-        return -1
+        while True:
+            try:
+                return process.wait(1)
+            except subprocess.TimeoutExpired:
+                pass
+            if stop_asked() and not stopping:
+                deadline, stopping = min(deadline, time.monotonic() + STOP_LIMIT_SECONDS), True
+            if time.monotonic() > deadline:
+                log.error("%s: the runner hangs, stopping it", bot.name)
+                return -1
     finally:
         if process.poll() is None:
             process.kill()
@@ -82,23 +102,133 @@ class Scheduler:
         self.holding = False  # this scheduler stopped the Blue Archive bot
         # A file, so that a scheduler that was killed still gives the emulator back when it starts again
         self.borrowed = records.folder / "blue_archive_stopped"
+        self.waits: dict[str, str] = {}  # bot id -> why it waits
+        self.seen = 0                    # the newest request a tick has looked at
 
     def tick(self) -> None:
         now = datetime.now()
-        free = [b for b in self.bots() if not emulator_in_use(self.records.folder, b.emulator_index)]
+        waits = {}
+        self.watch_blue_archive()
+        bots = self.bots()
+        free = [b for b in bots if not emulator_in_use(self.records.folder, b.emulator_index)]
         for bot in free:
             self.records.close_dead_runs(bot.id)  # for example, the PC restarted in the middle of a run
-        due = [b for b in free
-               if self.not_before.get(b.id, now) <= now and is_due(b, self.records, now)]
-        for bot in due:
-            if bot.emulator_index == self.ba.EMULATOR and not self.borrow():
+        self.do_stops(bots)
+        self.do_blue_archive()
+        for bot in bots:
+            self.do_stops([bot])  # may have been asked during the run of the bot before
+            request = self.request_for(bot)
+            if request is None and not (self.not_before.get(bot.id, now) <= now and is_due(bot, self.records, now)):
                 continue
-            self.start(bot)
+            if bot not in free:
+                waits[bot.id] = WAIT_EMULATOR
+                continue
+            if bot.emulator_index == self.ba.EMULATOR:
+                reason = self.borrow()
+                if reason:
+                    waits[bot.id] = reason
+                    continue
+            self.tell({**waits, bot.id: STARTING})
+            self.start(bot, request)
+            self.tell(waits)
+        self.refuse_unknown(bots)
+        self.do_blue_archive()  # may have been asked during the runs
         self.give_back()
+        self.tell(waits)
 
-    def start(self, bot: Bot) -> None:
-        log.info("%s: starting the daily run", bot.name)
-        code = self.run(bot)
+    def tell(self, waits: dict[str, str]) -> None:
+        self.waits = waits
+        self.records.set_state("waits", json.dumps(waits))
+
+    def watch_blue_archive(self) -> None:
+        """Knows for how long that bot has been off, so that a run can often start at once."""
+        if self.holding:
+            return
+        self.off_since = (self.off_since or datetime.now()) if self.ba.is_off() else None
+
+    def requests(self, target: str, *actions: str) -> list:
+        return [r for r in self.records.waiting_requests() if r["target"] == target and r["action"] in actions]
+
+    def request_for(self, bot: Bot):
+        """The run the user asked for. Asking twice gives one run."""
+        waiting = self.requests(bot.id, "run")
+        for older in waiting[:-1]:
+            self.records.end_request(older["id"], "refused", "replaced by a newer request")
+        return waiting[-1] if waiting else None
+
+    def refuse_unknown(self, bots: list[Bot]) -> None:
+        known = {BLUE_ARCHIVE, *(b.id for b in bots)}
+        for request in self.records.waiting_requests():
+            if request["target"] not in known:
+                self.records.end_request(request["id"], "refused", "no such bot, or its settings have a problem")
+
+    def do_stops(self, bots: list[Bot]) -> None:
+        """Stops a run, or takes back one that still waits. It does not start again before its next daily time."""
+        for bot in bots:
+            stops = self.requests(bot.id, "stop")
+            if not stops:
+                continue
+            log.info("%s: the user asked for a stop", bot.name)
+            for request in self.requests(bot.id, "run"):
+                if request["id"] < stops[-1]["id"]:
+                    self.records.end_request(request["id"], "refused", "taken back by the user")
+            self.records.ask_stop(bot.id)
+            if is_due(bot, self.records, datetime.now()):
+                self.records.skip_day(bot.id)
+            for request in stops:
+                self.records.end_request(request["id"], "done")
+
+    def do_blue_archive(self) -> None:
+        """Only here, so that the user cannot start that bot during a run of another one."""
+        waiting = self.requests(BLUE_ARCHIVE, "start", "stop")
+        if not waiting:
+            return
+        for older in waiting[:-1]:
+            self.records.end_request(older["id"], "refused", "replaced by a newer request")
+        request = waiting[-1]
+        if request["action"] == "stop":
+            log.info("The user asked to stop the Blue Archive bot")
+            self.borrowed.unlink(missing_ok=True)  # it stays off
+            self.holding = False
+            done = self.ba.is_off() or self.ba.stop()
+            message = "" if done else "the Blue Archive bot does not stop"
+        elif emulator_in_use(self.records.folder, self.ba.EMULATOR):
+            return  # after the run
+        else:
+            log.info("The user asked to start the Blue Archive bot")
+            state = self.ba.state()
+            done = state in (self.ba.IDLE, self.ba.BUSY) or (state == self.ba.STOPPED and self.ba.start())
+            message = "" if done else ("its portal is closed" if state == self.ba.CLOSED else "it does not start")
+            if done:
+                self.borrowed.unlink(missing_ok=True)
+                self.holding, self.off_since = False, None
+        self.records.end_request(request["id"], "done" if done else "refused", message)
+
+    def start(self, bot: Bot, request=None) -> None:
+        tasks = json.loads(request["tasks"]) if request else []
+        if tasks:  # in the order of the settings, and with the game opened and closed
+            tasks = [t.name for t in bot.tasks if t.name in (*tasks, bot.start_task, bot.end_task)]
+        log.info("%s: starting %s", bot.name, f"only {', '.join(tasks)}" if tasks else "the daily run")
+        if request:
+            self.records.end_request(request["id"], "done")
+        stopped = False
+
+        def stop_asked() -> bool:
+            nonlocal stopped
+            if not stopped and self.requests(bot.id, "stop"):
+                stopped = True
+            if stopped:
+                self.do_stops([bot])
+                self.records.ask_stop(bot.id)  # again, the first time may be before the runner wrote its run
+            return stopped
+
+        code = self.run(bot, tasks, stop_asked)
+        if stopped or code == STOPPED:
+            log.info("%s: stopped by the user", bot.name)
+            self.records.close_dead_runs(bot.id)  # if it had to be killed
+            if is_due(bot, self.records, datetime.now()):
+                self.records.skip_day(bot.id)
+            return
         if code in (0, 1):
             log.info("%s: %s", bot.name, "all tasks ok" if code == 0 else "finished, some tasks failed")
             return
@@ -106,32 +236,33 @@ class Scheduler:
         log.error("%s: could not finish (code %s), next try not before %s", bot.name, code,
                   self.not_before[bot.id].strftime("%H:%M"))
 
-    def borrow(self) -> bool:
-        """Gets the emulator from the Blue Archive bot, but never in the middle of its tasks."""
+    def borrow(self) -> str:
+        """Gets the emulator from the Blue Archive bot, but never in the middle of its tasks.
+        Returns why it has to wait, or nothing when it has the emulator."""
         state = self.ba.state()
         if state in (self.ba.CLOSED, self.ba.STOPPED):
             if self.holding:
-                return True
+                return ""
             self.off_since = self.off_since or datetime.now()
             if datetime.now() - self.off_since >= OFF_FOR:
-                return True
+                return ""
             _once("The Blue Archive bot is off, making sure it is not just starting")
-            return False
+            return WAIT_OFF
         self.off_since = None
         if state == self.ba.BUSY:
             _once("Waiting until the Blue Archive bot has finished its tasks")
-            return False
+            return WAIT_BUSY
         log.info("The Blue Archive bot is idle, stopping it for now")
         self.borrowed.touch()
         if not self.ba.stop():
             log.error("The Blue Archive bot does not stop, trying again later")
-            return False
+            return WAIT_NO_STOP
         self.holding = True
         try:
             self.close_ba_game()  # frees memory; its bot opens the game again
         except (OSError, subprocess.SubprocessError) as error:
             log.warning("Could not close Blue Archive: %s", error)
-        return True
+        return ""
 
     def give_back(self) -> None:
         if not self.borrowed.exists() or emulator_in_use(self.records.folder, self.ba.EMULATOR):
@@ -149,13 +280,42 @@ class Scheduler:
         else:
             _once("The Blue Archive bot does not start yet, trying again")
 
+    def forget_old_requests(self) -> None:
+        """After a long time off, nobody expects a click of that time to start something now."""
+        _, last = self.records.get_state("alive")
+        for request in self.records.waiting_requests():
+            since = max(filter(None, (last, datetime.fromisoformat(request["created"]))))
+            if datetime.now() - since > FORGET_AFTER:
+                self.records.end_request(request["id"], "refused", "the scheduler was off")
+
+    def news(self) -> bool:
+        newest = max((r["id"] for r in self.records.waiting_requests()), default=0)
+        new, self.seen = newest > self.seen, max(newest, self.seen)
+        return new
+
     def forever(self, seconds: int = 30) -> None:
+        self.forget_old_requests()
+        threading.Thread(target=beat, args=(self.records.folder,), daemon=True).start()
+        next_tick = 0.0
         while True:
             try:
-                self.tick()
+                if self.news() or time.monotonic() >= next_tick:
+                    next_tick = time.monotonic() + seconds
+                    self.tick()
             except Exception:
                 log.exception("Unexpected problem, going on")
-            time.sleep(seconds)
+            time.sleep(1)
+
+
+def beat(folder: Path) -> None:
+    """Shows the portal that the scheduler is on, also during a run."""
+    records = Records(folder)  # SQLite wants a connection for each thread
+    while True:
+        try:
+            records.set_state("alive", "")
+        except sqlite3.OperationalError:
+            pass  # the database was locked, next time
+        time.sleep(5)
 
 
 def status(records: Records, now: datetime) -> list[str]:

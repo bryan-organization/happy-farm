@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}{{ s.name }} 設定 · Happy Farm{% endblock %}
+{% block body %}
+<p><a href="{{ url_for('bot', bot_id=id) }}">← {{ s.name }}</a></p>
+<h1>{{ s.name }} 設定</h1>
+<form method="post" data-guard>
+<input type="hidden" name="token" value="{{ token }}">
+<input type="hidden" name="version" value="{{ s.version }}">
+<section class="card">
+<h2>時間</h2>
+<label class="check"><input type="checkbox" name="scheduled"{% if s.scheduled %} checked{% endif %}> 每日自動做</label>
+<div class="field"><label for="daily_time">開始時間（部機嘅時間）</label>
+<input type="time" id="daily_time" name="daily_time" value="{{ s.daily_time }}"></div>
+<p><small>如果新時間今日已經過咗，而之後未做過，就會即刻開始。</small></p>
+</section>
+<section class="card">
+<h2>任務 <small>由上至下做</small></h2>
+{% for t in s.tasks %}{% set i = loop.index0 %}
+<fieldset>
+<legend><label class="check"><input type="checkbox" name="enabled-{{ i }}"{% if t.enabled %} checked{% endif %}{% if t.fixed %} disabled{% endif %}> {{ t.name }}</label></legend>
+{% for o in t.options %}
+<div class="field"><label for="o-{{ i }}-{{ loop.index0 }}">{{ o.name }}</label>
+<select id="o-{{ i }}-{{ loop.index0 }}" name="option-{{ i }}-{{ loop.index0 }}">
+{% for c in o.cases %}<option{% if c == o.value %} selected{% endif %} value="{{ c }}">{{ c }}</option>{% endfor %}
+</select></div>
+{% endfor %}
+<div class="field"><label for="l-{{ i }}">時限（秒）</label>
+<input id="l-{{ i }}" name="limit-{{ i }}" inputmode="numeric" pattern="[0-9]*" placeholder="預設" value="{{ t.limit if t.limit is not none }}"></div>
+</fieldset>
+{% endfor %}
+</section>
+<section class="card">
+<h2>失敗處理</h2>
+<div class="field"><label for="limit">預設時限（秒）</label><input id="limit" name="limit" inputmode="numeric" pattern="[0-9]*" required value="{{ s.limit }}"></div>
+<div class="field"><label for="retries">重試次數</label><input id="retries" name="retries" inputmode="numeric" pattern="[0-9]*" required value="{{ s.retries }}"></div>
+</section>
+<div class="save"><button class="main">檢查同儲存</button></div>
+</form>
+{% endblock %}

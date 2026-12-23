@@ -7,7 +7,7 @@ from . import blue_archive
 from .config import Bot, Task
 from .emulator import EmulatorError, MuMu
 from .records import Records
-from .session import Session, SessionError
+from .session import Outcome, Session, SessionError, Stopped
 
 log = logging.getLogger("runner")
 
@@ -60,7 +60,11 @@ class Farm:
     def attempt(self, run_id: int, task: Task, number: int) -> bool:
         log.info("%s: start%s", task.name, f" (attempt {number})" if number > 1 else "")
         row = self.records.start_task(run_id, task.name, number)
-        outcome = self.session.run(task)
+        try:
+            outcome = self.session.run(task)
+        except Stopped:
+            self.records.end_task(row, Outcome(False, Stopped.REASON))
+            raise
         folder = ""
         if not outcome.ok:
             texts = self.session.read_screen(outcome.screens[-1][1]) if outcome.screens else []
@@ -76,6 +80,8 @@ class Farm:
         """Tries a task again after restarting the game."""
         start = self.bot.task(self.bot.start_task)
         for number in range(1, self.bot.retries + 2):
+            if self.records.stop_asked(run_id):
+                raise Stopped
             if number > 1 and task.name != start.name:
                 self.emulator.ensure_ready()  # it may have been closed
                 self.session.connect()
@@ -117,10 +123,15 @@ def run_bot(bot: Bot, tasks: list[Task], folder: Path, full: bool = True) -> lis
             for package in bot.stop_packages:
                 emulator.stop_package(package)
             session = Session(bot, tasks, emulator.adb_path, emulator.serial, folder / "maa")
+            session.should_stop = lambda: records.stop_asked(run_id)
             session.connect()
             failed = Farm(bot, records, session, emulator).run(run_id, tasks)
             status, message = ("failed", "failed: " + ", ".join(failed)) if failed else ("ok", "")
             return failed
+        except Stopped:
+            status, message = "cancelled", Stopped.REASON
+            emulator.stop_package(bot.package)  # do not leave the game open in the middle of something
+            raise
         except (Busy, EmulatorError, SessionError) as error:
             status, message = "error", str(error)
             raise

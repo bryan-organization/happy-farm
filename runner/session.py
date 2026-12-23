@@ -25,6 +25,11 @@ class SessionError(Exception):
     pass
 
 
+class Stopped(Exception):
+    """The user asked for a stop in the portal."""
+    REASON = "stopped by the user"
+
+
 @dataclass
 class Step:
     seconds: float
@@ -133,6 +138,7 @@ class Session:
         self.tasker = Tasker()
         self.watcher = _Watcher()
         self.tasker.add_context_sink(self.watcher)
+        self.should_stop = lambda: False
 
     def connect(self) -> None:
         if not self.controller.post_connection().wait().succeeded:
@@ -150,6 +156,9 @@ class Session:
             while not job.done:
                 time.sleep(0.5)
                 self._keep_screen(screens, start)
+                if self.should_stop():
+                    self._stop(job)
+                    raise Stopped
                 if time.monotonic() - start > task.limit_seconds:
                     reason = f"stopped: still running after {task.limit_seconds} seconds"
                     self._stop(job)

@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% from "parts.html" import error_list %}
+{% block title %}錯誤 · Happy Farm{% endblock %}
+{% block body %}
+<h1>錯誤</h1>
+{% if errors %}{{ error_list(errors) }}{% else %}<p>暫時冇錯誤。</p>{% endif %}
+<p><small>唔包括 Blue Archive，佢嘅錯誤喺佢自己個 portal。</small></p>
+{% endblock %}

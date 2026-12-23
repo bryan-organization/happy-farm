@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% from "parts.html" import scheduler_off, run_or_stop, error_list %}
+{% block body %}
+<h1>總覽</h1>
+<div id="live">
+{{ scheduler_off(alive) }}
+{% for bot in bots %}
+<section class="card">
+<div class="row">
+<h2><a href="{{ url_for('bot', bot_id=bot.id) }}">{{ bot.name }}</a></h2>
+<span class="state {{ bot.state }}">{{ bot.text }}</span>
+</div>
+{% if bot.problem %}<p class="bad-text">{{ bot.problem }}</p>{% else %}
+<p>今日完成 {{ bot.ok }} / {{ bot.total }} 個任務{% if bot.failed %}<span class="bad-text">，失敗：{{ bot.failed | join('、') }}</span>{% endif %}</p>
+<progress max="{{ bot.total }}" value="{{ bot.ok }}" aria-label="今日進度"></progress>
+{% if bot.refused %}<p class="bad-text">{{ bot.refused }}</p>{% endif %}
+<div class="buttons">
+{{ run_or_stop(token, bot, alive) }}
+<a class="button" href="{{ url_for('bot_settings', bot_id=bot.id) }}">設定</a>
+</div>
+{% endif %}
+</section>
+{% endfor %}
+<section class="card">
+<div class="row">
+<h2><a href="{{ url_for('blue_archive') }}">Blue Archive</a></h2>
+<span class="state {{ 'running' if ba.on else 'idle' }}">{{ ba.text }}</span>
+</div>
+{% if ba.refused %}<p class="bad-text">{{ ba.refused }}</p>{% endif %}
+</section>
+{% if recent %}
+<h2 class="apart">最近嘅錯誤</h2>
+{{ error_list(recent) }}
+{% endif %}
+</div>
+{% endblock %}

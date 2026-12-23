@@ -19,10 +19,18 @@ create table if not exists task_run (
     id integer primary key, run_id integer not null references run(id), task text not null,
     attempt integer not null, started text not null, seconds real, status text not null,
     reason text not null default '', last_node text not null default '', error_dir text not null default '');
+create table if not exists request (
+    id integer primary key, created text not null, target text not null, action text not null,
+    tasks text not null default '[]', status text not null default 'waiting', message text not null default '');
+create table if not exists state (key text primary key, value text not null, updated text not null);
 """
-# run.status: running, ok, failed (some tasks), error (could not go on), stopped (killed or by the user).
+# run.status: running, ok, failed (some tasks), error (could not go on), stopped (killed or Ctrl+C),
+#   cancelled (stopped or skipped in the portal, so the scheduler does not start it again that day).
 # run.is_full: 0 when only some tasks were asked for, so it does not count as the daily run.
 # task_run.status: running, ok, failed.
+# request: what the portal asks the scheduler to do. target is a bot id or blue_archive, action is run, start or stop,
+#   tasks is empty for a full run. status: waiting, done, refused.
+# state: what the scheduler tells the portal, see scheduler/core.py.
 
 
 def now() -> str:
@@ -38,8 +46,13 @@ class Records:
         self.db.row_factory = sqlite3.Row
         self.db.execute("pragma journal_mode=wal")  # the portal can read while a run writes
         self.db.executescript(SCHEMA)
-        if "is_full" not in [c["name"] for c in self.db.execute("pragma table_info(run)")]:
-            self.db.execute("alter table run add column is_full integer not null default 0")
+        for column in ("is_full", "stop_asked"):
+            if column not in [c["name"] for c in self.db.execute("pragma table_info(run)")]:
+                try:
+                    self.db.execute(f"alter table run add column {column} integer not null default 0")
+                except sqlite3.OperationalError as error:
+                    if "duplicate column" not in str(error):  # another process was first
+                        raise
 
     def close_dead_runs(self, bot_id: str) -> None:
         """Only call this when no runner of this bot can be alive."""
@@ -62,6 +75,34 @@ class Records:
     def end_run(self, run_id: int, status: str, message: str = "") -> None:
         self.db.execute("update run set ended=?, status=?, message=? where id=?",
                         (now(), status, message, run_id))
+
+    def ask_stop(self, bot_id: str) -> bool:
+        """The runner looks at this about twice a second. False when no run of this bot is on."""
+        return self.db.execute("update run set stop_asked=1 where bot=? and status='running'", (bot_id,)).rowcount > 0
+
+    def stop_asked(self, run_id: int) -> bool:
+        return bool(self.db.execute("select stop_asked from run where id=?", (run_id,)).fetchone()[0])
+
+    def skip_day(self, bot_id: str) -> None:
+        self.db.execute("insert into run (bot, started, ended, status, message, is_full) "
+                        "values (?,?,?,'cancelled','skipped by the user',1)", (bot_id, now(), now()))
+
+    def ask(self, target: str, action: str, tasks: list[str] = ()) -> int:
+        return self.db.execute("insert into request (created, target, action, tasks) values (?,?,?,?)",
+                               (now(), target, action, json.dumps(list(tasks), ensure_ascii=False))).lastrowid
+
+    def waiting_requests(self) -> list[sqlite3.Row]:
+        return self.db.execute("select * from request where status='waiting' order by id").fetchall()
+
+    def end_request(self, request_id: int, status: str, message: str = "") -> None:
+        self.db.execute("update request set status=?, message=? where id=?", (status, message, request_id))
+
+    def set_state(self, key: str, value: str) -> None:
+        self.db.execute("insert or replace into state values (?,?,?)", (key, value, now()))
+
+    def get_state(self, key: str) -> tuple[str, datetime | None]:
+        row = self.db.execute("select * from state where key=?", (key,)).fetchone()
+        return (row["value"], datetime.fromisoformat(row["updated"])) if row else ("", None)
 
     def start_task(self, run_id: int, task: str, attempt: int) -> int:
         return self.db.execute("insert into task_run (run_id, task, attempt, started, status) "

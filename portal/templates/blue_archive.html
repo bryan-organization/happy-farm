@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% from "parts.html" import scheduler_off, post %}
+{% block title %}Blue Archive · Happy Farm{% endblock %}
+{% block body %}
+<div id="live">
+<div class="row"><h1>Blue Archive</h1><span class="state {{ 'running' if ba.on else 'idle' }}">{{ ba.text }}</span></div>
+{{ scheduler_off(alive) }}
+{% if ba.refused %}<p class="notice bad">{{ ba.refused }}</p>{% endif %}
+<div class="buttons">
+{{ post(token, url_for('blue_archive_ask', action='start'), '開', 'main', '開 Blue Archive bot？佢會開始做任務，會用 AP。', not alive or ba.on or ba.asked or ba.state == 'closed') }}
+{{ post(token, url_for('blue_archive_ask', action='stop'), '停', 'danger', '停 Blue Archive bot？佢會停喺當前任務，直到你再開佢。', not alive or ba.asked or not (ba.on or ba.borrowed)) }}
+<a class="button" href="{{ link }}">佢自己個 portal</a>
+</div>
+<p><small>設定、歷史同錯誤喺佢自己個 portal。佢嘅 API 冇提供任務成功定失敗。</small></p>
+{% for key, title in (('running', '做緊'), ('pending', '排隊'), ('waiting', '之後')) %}{% if ba.groups[key] %}
+<h2 class="apart">{{ title }}</h2>
+<ul class="list card">{% for t in ba.groups[key] %}<li><div><span>{{ t.name }}</span><small>{{ t.next_run[5:16] }}</small></div></li>{% endfor %}</ul>
+{% endif %}{% endfor %}
+</div>
+{% endblock %}

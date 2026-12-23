@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% from "parts.html" import badge %}
+{% block title %}{{ name }} {{ run.started }}{% endblock %}
+{% block body %}
+<p><a href="{{ url_for('bot', bot_id=run.bot) }}">← {{ name }}</a></p>
+<div class="row"><h1>{{ run.started | clock }}</h1>{{ badge(run.status, STATUS) }}</div>
+<p>{{ '全部任務' if run.is_full else '部分任務' }}{% if run.ended %}，{{ run.ended | clock }} 完{% endif %}</p>
+{% if run.message %}<p class="{{ 'bad-text' if run.status != 'cancelled' }}">{{ run.message }}</p>{% endif %}
+{% if run.status in ('error', 'stopped') %}<p><a class="button" href="{{ url_for('run_error', run_id=run.id) }}">睇報告</a></p>{% endif %}
+{% if tasks %}
+<ul class="list card">
+{% for t in tasks %}
+<li><div><span>{{ t.task }}{% if t.attempt > 1 %} <small>第 {{ t.attempt }} 次</small>{% endif %}
+{% if t | task_status == 'failed' %}<small class="block bad-text">{{ t.reason }}{% if t.error_dir %}
+ <a href="{{ url_for('task_error', task_run=t.id) }}">睇報告</a>{% endif %}</small>{% endif %}</span>
+<span class="right"><small>{{ t.started | clock }} {{ t.seconds | length_of_time }}</small> {{ badge(t | task_status, STATUS) }}</span></div></li>
+{% endfor %}
+</ul>
+{% else %}<p>冇做過任何任務。</p>{% endif %}
+{% endblock %}
