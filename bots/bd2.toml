@@ -11,6 +11,10 @@ end_task = "結束遊戲"        # always runs last, even after failures
 task_limit_seconds = 300    # a task that takes longer is stopped and counts as failed
 retries = 1                 # tries again after restarting the game
 
+[schedule]
+enabled = true
+daily_time = "08:30"        # this PC's time; the scheduler catches up later if the PC was off
+
 [emulator]
 index = 0                   # MuMu instance, shared with Blue Archive
 stop_packages = ["com.mumu.store"]   # its full-screen ads cover the game

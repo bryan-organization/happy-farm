@@ -78,7 +78,7 @@ def main() -> int:
     log = logging.getLogger("runner")
     log.info("%s: %d tasks", bot.name, len(tasks))
     try:
-        failed = run_bot(bot, tasks, FOLDER)
+        failed = run_bot(bot, tasks, FOLDER, full=not args.only)
     except (Busy, EmulatorError, SessionError) as error:
         log.error("%s", error)
         return 2

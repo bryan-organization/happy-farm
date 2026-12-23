@@ -1,14 +1,18 @@
 """python -m unittest discover tests     (no emulator needed)"""
 import json
 import logging
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+os.environ["BLUE_ARCHIVE_URL"] = "http://127.0.0.1:1"  # never the real bot
+from runner import blue_archive  # noqa: E402
 from runner.config import ConfigError, load_bot  # noqa: E402
 from runner.farm import Busy, Farm, Lock  # noqa: E402
 from runner.records import Records  # noqa: E402
@@ -106,6 +110,17 @@ class FakeEmulator:
 
 
 class FarmTest(Base):
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.object(blue_archive, "state", return_value=blue_archive.CLOSED)
+        self.ba_state = patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_stops_when_blue_archive_is_started_meanwhile(self):
+        self.ba_state.side_effect = [blue_archive.CLOSED, blue_archive.BUSY]
+        with self.assertRaises(Busy):
+            self.go()
+
     def go(self, **bad):
         bot = self.load()
         records = Records(self.root / "records")

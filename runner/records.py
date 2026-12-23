@@ -20,7 +20,9 @@ create table if not exists task_run (
     attempt integer not null, started text not null, seconds real, status text not null,
     reason text not null default '', last_node text not null default '', error_dir text not null default '');
 """
-# run.status: running, ok, failed, stopped. task_run.status: running, ok, failed.
+# run.status: running, ok, failed (some tasks), error (could not go on), stopped (killed or by the user).
+# run.is_full: 0 when only some tasks were asked for, so it does not count as the daily run.
+# task_run.status: running, ok, failed.
 
 
 def now() -> str:
@@ -36,15 +38,26 @@ class Records:
         self.db.row_factory = sqlite3.Row
         self.db.execute("pragma journal_mode=wal")  # the portal can read while a run writes
         self.db.executescript(SCHEMA)
+        if "is_full" not in [c["name"] for c in self.db.execute("pragma table_info(run)")]:
+            self.db.execute("alter table run add column is_full integer not null default 0")
 
-    def start_run(self, bot_id: str) -> int:
-        # the lock allows one runner per emulator, so an open run of this bot is one that died
+    def close_dead_runs(self, bot_id: str) -> None:
+        """Only call this when no runner of this bot can be alive."""
         self.db.execute("update run set status='stopped', message='ended without a result' "
                         "where bot=? and status='running'", (bot_id,))
         self.db.execute("update task_run set status='failed', reason='the runner ended during this task' "
                         "where status='running' and run_id in (select id from run where bot=?)", (bot_id,))
-        return self.db.execute("insert into run (bot, started, status) values (?,?,'running')",
-                               (bot_id, now())).lastrowid
+
+    def start_run(self, bot_id: str, full: bool = True) -> int:
+        self.close_dead_runs(bot_id)  # the lock allows one runner per emulator
+        return self.db.execute("insert into run (bot, started, status, is_full) values (?,?,'running',?)",
+                               (bot_id, now(), int(full))).lastrowid
+
+    def full_runs_since(self, bot_id: str, when: datetime) -> list[str]:
+        """The status of each full run started since then, oldest first."""
+        return [r["status"] for r in self.db.execute(
+            "select status from run where bot=? and is_full=1 and started>=? order by id",
+            (bot_id, when.isoformat(sep=" ", timespec="seconds")))]
 
     def end_run(self, run_id: int, status: str, message: str = "") -> None:
         self.db.execute("update run set ended=?, status=?, message=? where id=?",
@@ -59,8 +72,9 @@ class Records:
                         (round(outcome.seconds, 1), "ok" if outcome.ok else "failed", outcome.reason,
                          outcome.last_node, error_dir, row))
 
-    def last_run(self, bot_id: str):
-        run = self.db.execute("select * from run where bot=? order by id desc limit 1", (bot_id,)).fetchone()
+    def last_run(self, bot_id: str, full_only: bool = False):
+        run = self.db.execute("select * from run where bot=? and is_full>=? order by id desc limit 1",
+                              (bot_id, int(full_only))).fetchone()
         rows = self.db.execute("select * from task_run where run_id=? order by id", (run["id"],)).fetchall() if run else []
         return run, rows
 

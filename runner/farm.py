@@ -1,36 +1,31 @@
 """One run: open the emulator, do every enabled task, record the result."""
-import json
 import logging
 import msvcrt
-import urllib.request
 from pathlib import Path
 
+from . import blue_archive
 from .config import Bot, Task
 from .emulator import EmulatorError, MuMu
 from .records import Records
 from .session import Session, SessionError
 
 log = logging.getLogger("runner")
-BLUE_ARCHIVE = "http://127.0.0.1:23467/api/bot/status?include_tasks=false"
 
 
 class Busy(Exception):
     pass
 
 
-def blue_archive_running() -> bool:
-    """Until there is a scheduler, the runner must not take the emulator from the Blue Archive bot."""
-    try:
-        with urllib.request.urlopen(BLUE_ARCHIVE, timeout=5) as answer:
-            return '"is_running": true' in json.dumps(json.load(answer))
-    except (OSError, ValueError):
-        return False  # its portal is closed, so the bot is too
+def check_blue_archive(bot: Bot) -> None:
+    """Both would tap on the same screen. The scheduler stops that bot first; the runner only refuses."""
+    if bot.emulator_index == blue_archive.EMULATOR and blue_archive.state() in (blue_archive.IDLE, blue_archive.BUSY):
+        raise Busy("The Blue Archive bot is running on this emulator")
 
 
 class Lock:
     """One runner per emulator. Windows frees it even if the runner crashes."""
 
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, message: str = "Another run is using this emulator"):
         path.parent.mkdir(parents=True, exist_ok=True)
         self.file = open(path, "a+")
         try:
@@ -38,12 +33,24 @@ class Lock:
             msvcrt.locking(self.file.fileno(), msvcrt.LK_NBLCK, 1)
         except OSError:
             self.file.close()
-            raise Busy("Another run is using this emulator")
+            raise Busy(message)
 
     def release(self):
         self.file.seek(0)
         msvcrt.locking(self.file.fileno(), msvcrt.LK_UNLCK, 1)
         self.file.close()
+
+
+def emulator_lock(folder: Path, index: int) -> Lock:
+    return Lock(folder / f"emulator-{index}.lock")
+
+
+def emulator_in_use(folder: Path, index: int) -> bool:
+    try:
+        emulator_lock(folder, index).release()
+        return False
+    except Busy:
+        return True
 
 
 class Farm:
@@ -85,6 +92,7 @@ class Farm:
         for task in tasks:
             if task.name == end:
                 continue
+            check_blue_archive(self.bot)  # someone may have started it meanwhile
             if not self.do(run_id, task):
                 failed.append(task.name)
                 if task.name == start:
@@ -95,14 +103,13 @@ class Farm:
         return failed
 
 
-def run_bot(bot: Bot, tasks: list[Task], folder: Path) -> list[str]:
-    lock = Lock(folder / f"emulator-{bot.emulator_index}.lock")
+def run_bot(bot: Bot, tasks: list[Task], folder: Path, full: bool = True) -> list[str]:
+    lock = emulator_lock(folder, bot.emulator_index)
     try:
-        if blue_archive_running():
-            raise Busy("The Blue Archive bot is running on this emulator, stop it first")
+        check_blue_archive(bot)
         records = Records(folder)
         records.remove_old()
-        run_id = records.start_run(bot.id)
+        run_id = records.start_run(bot.id, full)
         status, message = "stopped", "stopped by the user"
         try:
             emulator = MuMu(bot.emulator_index)
@@ -114,11 +121,11 @@ def run_bot(bot: Bot, tasks: list[Task], folder: Path) -> list[str]:
             failed = Farm(bot, records, session, emulator).run(run_id, tasks)
             status, message = ("failed", "failed: " + ", ".join(failed)) if failed else ("ok", "")
             return failed
-        except (EmulatorError, SessionError) as error:
-            status, message = "failed", str(error)
+        except (Busy, EmulatorError, SessionError) as error:
+            status, message = "error", str(error)
             raise
         except Exception as error:
-            status, message = "failed", f"{type(error).__name__}: {error}"
+            status, message = "error", f"{type(error).__name__}: {error}"
             raise
         finally:
             records.end_run(run_id, status, message)

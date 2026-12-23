@@ -2,6 +2,7 @@
 import json
 import tomllib
 from dataclasses import dataclass, field
+from datetime import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -34,6 +35,7 @@ class Bot:
     end_task: str
     retries: int
     tasks: list[Task]
+    daily_time: time | None = None  # when the scheduler starts it, None = never
 
     def task(self, name: str) -> Task:
         return next(t for t in self.tasks if t.name == name)
@@ -95,6 +97,11 @@ def load_bot(bot_id: str, root: Path = ROOT) -> Bot:
     resources = [Path(p.replace("{PROJECT_DIR}", str(interface_path.parent)))
                  for p in interface["resource"][0]["path"]]
     emulator = raw.get("emulator", {})
+    schedule = raw.get("schedule", {})
+    try:
+        daily = time.fromisoformat(schedule["daily_time"]) if schedule.get("enabled", True) and schedule else None
+    except (KeyError, ValueError, TypeError):
+        raise ConfigError('[schedule] needs daily_time = "HH:MM"')
     return Bot(bot_id, raw["name"], repo, raw["package"], resources, emulator.get("index", 0),
                emulator.get("stop_packages", []), raw["start_task"], raw["end_task"],
-               raw.get("retries", 1), tasks)
+               raw.get("retries", 1), tasks, daily)
