@@ -5,14 +5,15 @@ import threading
 import time
 import tomllib
 from datetime import datetime, timedelta
+from datetime import time as clock_time
 from pathlib import Path
 
-from runner import blue_archive
+from runner import ba_log, blue_archive
 from runner.config import Bot, ConfigError, load_bot
 from runner.records import Records
 from runner.session import Stopped
 from scheduler.core import (BLUE_ARCHIVE, RUN_LIMIT_SECONDS, SCHEDULER, STARTING, WAIT_BUSY, WAIT_EMULATOR, WAIT_NO_STOP,
-                            WAIT_OFF, blue_archive_time, is_due, last_due)
+                            WAIT_OFF, blue_archive_times, is_due, last_due, last_time, next_time)
 
 from .programs import CLOSING, FAILED, MAX_FAILURES, OFF, ON, OPENING
 
@@ -26,6 +27,15 @@ REFUSED = {"the scheduler was off": "上次嘅要求冇做到：當時 scheduler
            "no such bot, or its settings have a problem": "上次嘅要求冇做到：設定有問題"}
 
 
+BA_LOGS = Path("blue-archive-bot") / "log"  # next to this repo
+BA_NAMES = {"Restart": "開遊戲", "Cafe": "咖啡廳", "StudentSchedule": "學生行程", "Circle": "公會", "Mail": "郵件", "Shop": "商店",
+            "DailyHardStage": "每日困難關卡", "Bounty": "懸賞通緝", "Scrimmage": "學園交流會", "TacticalChallenge": "戰術對抗賽",
+            "Maneuver": "合同火力演習", "Attendance": "出席簿", "EventMission": "活動每日任務", "EventStage": "活動關卡",
+            "GrandAssault": "大決戰", "Mission": "每日任務獎勵", "ClearAP": "清體力", "FreePackage": "免費禮包", "DataUpdate": "更新資料"}
+# In one list of today, what needs a look comes first
+ORDER = {"failed": 0, "late": 1, "cancelled": 1, "running": 2, "again": 3, "waiting": 3, "none": 4, "unchecked": 6}
+
+
 def scheduler_alive(records: Records) -> bool:
     value, updated = records.get_state("alive")
     return bool(value) and abs(datetime.now() - updated) < ALIVE
@@ -36,8 +46,15 @@ def bot_ids(root: Path) -> list[str]:
 
 
 def task_status(row) -> str:
-    """A task the user stopped did not fail."""
-    return "cancelled" if row["status"] == "failed" and row["reason"] == Stopped.REASON else row["status"]
+    """A task the user stopped did not fail. And ok only means that all steps went through: nothing looked in the
+    game whether it worked, so it is not shown as done."""
+    if row["status"] == "failed" and row["reason"] == Stopped.REASON:
+        return "cancelled"
+    return "unchecked" if row["status"] == "ok" else row["status"]
+
+
+def by_need(tasks: list[dict]) -> list[dict]:
+    return sorted(tasks, key=lambda t: ORDER[t["status"]] - bool(t.get("notes")))
 
 
 def day_start(bot: Bot, now: datetime) -> datetime:
@@ -68,8 +85,8 @@ def bot_view(root: Path, records: Records, bot_id: str) -> dict:
         # Once done is done: a later try that fails or is stopped does not change that
         if row["task"] not in done or done[row["task"]]["status"] != "ok" or row["status"] in ("ok", "running"):
             done[row["task"]] = row
-    tasks = [{"name": t.name, "enabled": t.enabled, "row": done.get(t.name)}
-             for t in bot.tasks if t.enabled or t.name in done]
+    tasks = [{"name": t.name, "enabled": t.enabled, "row": done.get(t.name), "game": t.name in (bot.start_task, bot.end_task),
+              "status": task_status(done[t.name]) if t.name in done else "none"} for t in bot.tasks if t.enabled or t.name in done]
     run = records.db.execute("select * from run where bot=? and status='running' and started>=? order by id desc limit 1",
                              (bot_id, (now - timedelta(seconds=RUN_LIMIT_SECONDS)).isoformat(sep=" "))).fetchone()
     asked = [r["action"] for r in records.waiting_requests() if r["target"] == bot_id]
@@ -90,10 +107,11 @@ def bot_view(root: Path, records: Records, bot_id: str) -> dict:
     else:
         next_time = last_due(bot, now) + timedelta(days=1)
         state, text = "idle", f"下次：{'今日' if next_time.date() == now.date() else '聽日'} {next_time:%H:%M}"
-    counted = [t for t in tasks if t["enabled"]]
+    counted = [t for t in tasks if t["enabled"] and not t["game"]]  # opening the game is no daily task
     return {**view, "name": bot.name, "tasks": tasks, "state": state, "text": text, "since": since,
-            "ok": sum(bool(t["row"]) and t["row"]["status"] == "ok" for t in counted), "total": len(counted),
-            "failed": [t["name"] for t in tasks if t["row"] and task_status(t["row"]) == "failed"],
+            "ok": sum(t["status"] == "unchecked" for t in counted), "total": len(counted),
+            "failed": [t["name"] for t in tasks if t["status"] == "failed"],
+            "today": by_need([t for t in tasks if not t["game"] or t["status"] == "failed"]),
             "choices": [{"name": t.name, "enabled": t.enabled} for t in bot.tasks
                         if t.name not in (bot.start_task, bot.end_task)],
             "stopping": bool(run and run["stop_asked"]) or "stop" in asked}
@@ -142,14 +160,45 @@ def blue_archive_link(root: Path, outside: bool) -> str:
     return "http://127.0.0.1:23467/"
 
 
+def blue_archive_today(root: Path, groups: dict, on: bool, now: datetime) -> dict:
+    """Today begins at the first of its times, the daily reset of the game."""
+    times = blue_archive_times(root)
+    since = last_time(min(times, default=clock_time(3, 0)), now)
+    begun = max((last_time(t, now) for t in times), default=datetime.min)  # when it should have done what was due by then
+    runs = ba_log.runs(root.parent / BA_LOGS, since)
+    following = {t["name"]: t["next_run"] for key in groups for t in groups[key]}
+    ahead = [t["name"] for t in groups["running"] + groups["pending"]] if on else []
+    tasks = []
+    for name in dict.fromkeys([*runs, *following]):
+        done = runs.get(name, [])
+        last = done[-1] if done else None
+        status = {"done": "unchecked", "open": "failed"}.get(last["status"], last["status"]) if last else "none"
+        if on and name in [t["name"] for t in groups["running"]]:
+            status = "running"
+        elif name in ahead:
+            status = "waiting"
+        elif not on and status != "failed" and name in following and datetime.fromisoformat(following[name]) <= begun:
+            status = "late"
+        if name == "Restart" and status != "failed":
+            continue  # opening the game is no daily task
+        notes = [*last["errors"], *last["warnings"]][:3] if last else []
+        if status == "failed" and last and not notes:
+            notes = ["the bot ended during this task" if last["status"] == "open" else "ended without a result"]
+        tasks.append({"name": BA_NAMES.get(name, name), "status": status, "last": last, "times": len(done), "notes": notes,
+                      "next": following.get(name, "")})
+    return {"since": since, "tasks": tasks, "today": by_need(tasks), "total": len(tasks),
+            "ok": sum(t["status"] == "unchecked" for t in tasks), "failed": [t["name"] for t in tasks if t["status"] == "failed"]}
+
+
 def blue_archive_view(records: Records, ba: BlueArchive, program: str = "") -> dict:
     state, answer = ba.get(program)
     tasks = answer.get("tasks", {})
     groups = {k: tasks.get(k, {}).get("tasks", []) for k in ("running", "pending", "waiting")}
     borrowed = (records.folder / "blue_archive_stopped").exists()
     asked = [r["action"] for r in records.waiting_requests() if r["target"] == BLUE_ARCHIVE]
-    daily_time = blue_archive_time(records.folder.parent) if scheduler_alive(records) else None
-    daily = f"，{daily_time:%H:%M} 自動開始" if daily_time else ""
+    now, root = datetime.now(), records.folder.parent
+    daily_times = blue_archive_times(root) if scheduler_alive(records) else []
+    daily = f"，{next_time(daily_times, now):%H:%M} 自動開始" if daily_times else ""
     on = state in (blue_archive.IDLE, blue_archive.BUSY) and bool(answer)
     if asked:
         text = "收到，其他 run 做完就會開始" if asked[-1] == "start" else "停緊"
@@ -162,12 +211,13 @@ def blue_archive_view(records: Records, ba: BlueArchive, program: str = "") -> d
     elif "error" in tasks:
         text = "開緊，但讀唔到任務"
     elif groups["running"]:
-        text = f"做緊：{groups['running'][0]['name']}"
+        name = groups["running"][0]["name"]
+        text = f"做緊：{BA_NAMES.get(name, name)}"
     elif state == blue_archive.BUSY:
         text = "做緊任務"
     else:
         text = f"等緊下個任務 {groups['waiting'][0]['next_run'][:16]}" if groups["waiting"] else "冇嘢做"
-    return {"state": state, "text": text, "on": on, "asked": bool(asked), "groups": groups, "borrowed": borrowed,
+    return {**blue_archive_today(root, groups, on, now), "state": state, "text": text, "on": on, "asked": bool(asked), "groups": groups, "borrowed": borrowed,
             "refused": refused(records, BLUE_ARCHIVE)}
 
 
@@ -211,13 +261,14 @@ def errors(records: Records, names: dict[str, str], limit: int = 50) -> list[dic
     return sorted(found, key=lambda e: e["when"], reverse=True)[:limit]
 
 
-def report_folder(records: Records, task_run: int) -> tuple[dict, Path] | None:
+def report_folder(records: Records, task_run: int, kind: str = "error") -> tuple[dict, Path] | None:
+    """kind: error, or proof for the screens of a task that went through."""
     row = records.db.execute("select t.*, r.bot from task_run t join run r on r.id=t.run_id where t.id=?",
                              (task_run,)).fetchone()
-    if row is None or not row["error_dir"]:
+    if row is None or not row[f"{kind}_dir"]:
         return None
-    folder = Path(row["error_dir"]).resolve()
-    return (row, folder) if folder.parent == records.errors.resolve() else None
+    folder = Path(row[f"{kind}_dir"]).resolve()
+    return (row, folder) if folder.parent == (records.errors if kind == "error" else records.proofs).resolve() else None
 
 
 def log_of_run(folder: Path, run) -> str:

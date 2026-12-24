@@ -1,4 +1,6 @@
-# When the scheduler starts the Blue Archive bot. What it then does, and when, is set in its own portal (port 23467).
+# When the scheduler starts the Blue Archive bot. It does the tasks that are due, then the scheduler stops it until its
+# next time, so other bots can use the emulator. Which tasks it does is set in its own portal (port 23467).
 enabled = true
-daily_time = "03:00"        # this PC's time, the game's daily reset (04:00 in Japan)
+# This PC's time. 03:00 is the game's daily reset (04:00 in Japan), its tasks for the afternoon are due at 15:00.
+daily_times = ["03:00", "15:00"]
 outside_address = "https://ba-bot.methst.com"   # its own portal, when you open the bot portal from elsewhere

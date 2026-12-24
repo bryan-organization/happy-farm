@@ -65,11 +65,13 @@ class Farm:
         except Stopped:
             self.records.end_task(row, Outcome(False, Stopped.REASON))
             raise
-        folder = ""
-        if not outcome.ok:
+        folder = proof = ""
+        if outcome.ok:
+            proof = self.records.save_proof(self.bot, task, outcome)
+        else:
             texts = self.session.read_screen(outcome.screens[-1][1]) if outcome.screens else []
             folder = str(self.records.save_error(self.bot, task, number, outcome, texts))
-        self.records.end_task(row, outcome, folder)
+        self.records.end_task(row, outcome, folder, proof)
         if outcome.ok:
             log.info("%s: ok, %.0f s", task.name, outcome.seconds)
         else:

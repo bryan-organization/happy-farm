@@ -13,7 +13,7 @@ from test_runner import SETTINGS, Base  # noqa: E402  also sets BLUE_ARCHIVE_URL
 from portal import auth, data, settings  # noqa: E402
 from portal.app import create_app  # noqa: E402
 from portal.programs import FAILED, OFF, ON, Keeper  # noqa: E402
-from runner import blue_archive  # noqa: E402
+from runner import ba_log, blue_archive  # noqa: E402
 from runner.config import ROOT  # noqa: E402
 from runner.records import Records  # noqa: E402
 from runner.session import Outcome, Stopped  # noqa: E402
@@ -66,6 +66,7 @@ class LoginTest(Pages):
         self.alive()
         token = self.token()
         for path in ("/", "/bots/t", "/bots/t/settings", "/errors", "/errors/task/1", "/errors/task/1/a.png", "/runs/1",
+                     "/tasks/1", "/tasks/1/1.jpg",
                      "/blue-archive", "/nothing"):
             self.assertEqual(self.web.get(path).headers.get("Location"), "/login", path)
         for path in ("/bots/t/run", "/bots/t/stop", "/bots/t/settings", "/blue-archive/start", "/programs/scheduler/open"):
@@ -163,7 +164,7 @@ class ProgressTest(Pages):
     def test_overview(self):
         self.run_of(("start", True), ("hunt", False), ("mail", True), status="failed")
         page = self.web.get("/").text
-        for part in ("Test", "今日完成 2 / 4", "失敗：hunt", "等緊下個任務 2026-12-24 04:00", "到時間自動做任務"):
+        for part in ("Test", "行完 1 / 2，已驗收 0", "失敗：hunt", "等緊下個任務 2026-12-24 04:00", "到時間自動做任務"):
             self.assertIn(part, page)
         self.alive()
         self.assertNotIn("Scheduler 未開", self.web.get("/bots/t").text)
@@ -175,7 +176,7 @@ class ProgressTest(Pages):
             self.records.end_task(self.records.start_task(run_id, task, 1), Outcome(False, Stopped.REASON))
         self.records.end_run(run_id, "cancelled")
         page = self.web.get("/").text
-        self.assertIn("今日完成 1 / 4", page)
+        self.assertIn("行完 0 / 2", page)
         self.assertNotIn("失敗", page)
         for path in ("/bots/t", f"/runs/{run_id}"):
             self.assertIn("已停止", self.web.get(path).text)
@@ -185,7 +186,7 @@ class ProgressTest(Pages):
         self.run_of(("mail", True))
         self.records.db.execute("update task_run set started=?",
                                 ((datetime.now() - timedelta(days=1)).isoformat(sep=" ", timespec="seconds"),))
-        self.assertIn("今日完成 0 / 4", self.web.get("/").text)
+        self.assertIn("行完 0 / 2", self.web.get("/").text)
 
     def test_running_task(self):
         run_id = self.run_of(("start", True), status="")
@@ -257,12 +258,95 @@ class ProgressTest(Pages):
         self.assertIn("設定有問題", self.web.get("/").text)
         self.assertIn("讀唔到設定", self.web.get("/bots/t/settings", follow_redirects=True).text)
 
+    def test_steps_that_went_through_are_not_shown_as_done(self):
+        run_id = self.run_of(("start", True), ("mail", True))
+        for page in ("/", "/bots/t", f"/runs/{run_id}"):
+            self.assertIn('badge unchecked">未驗收', self.web.get(page).text, page)
+
+    def test_proof_pictures(self):
+        self.run_of(("mail", True))
+        self.assertEqual(self.web.get("/tasks/1").status_code, 404)  # from before pictures were kept
+        folder = self.folder / "proof" / "2026_mail"
+        folder.mkdir(parents=True)
+        (folder / "1_3s.jpg").write_bytes(b"JPG")
+        self.records.db.execute("update task_run set proof_dir=?", (str(folder),))
+        for page in ("/", "/bots/t", "/runs/1"):
+            self.assertIn('href="/tasks/1"', self.web.get(page).text, page)
+        self.assertIn("/tasks/1/1_3s.jpg", self.web.get("/tasks/1").text)
+        with self.web.get("/tasks/1/1_3s.jpg") as picture:
+            self.assertEqual(picture.data, b"JPG")
+        self.assertEqual(self.web.get("/tasks/1/..%5c..%5cruns.jpg").status_code, 404)
+        self.records.db.execute("update task_run set proof_dir=?", (str(self.root / "bots"),))
+        self.assertEqual(self.web.get("/tasks/1").status_code, 404)
+
+    def ba_log(self, *lines, day=None):
+        folder = self.root.parent / data.BA_LOGS
+        folder.mkdir(parents=True, exist_ok=True)
+        now = datetime.now()
+        file = folder / f"{day or now:%Y-%m-%d}_aas.txt"
+        file.write_text("═══ CAFE\n" + "".join(f"{now:%Y-%m-%d %H:%M:%S}.123 | {line}      \n" for line in lines),
+                        encoding="utf-8")
+        return folder
+
+    def test_blue_archive_results_from_its_log(self):
+        later, soon = (f"{datetime.now() + timedelta(minutes=m):%Y-%m-%d %H:%M:%S}" for m in (600, 1))
+
+        def task(name, *inside):
+            return [f"INFO | Scheduler: Start task `{name}`", *inside, f"INFO | Scheduler: End task `{name}`"]
+        folder = self.ba_log(
+            *task("Cafe", "WARNING | Game not running"),
+            *task("Restart", f"INFO | Delay task `Restart` to {later} (server_update='04:00')"),
+            *task("Cafe", "WARNING | No digit found in -", f"INFO | Delay task `Cafe` to {later} (minute=180)"),
+            *task("Mail", "WARNING | Unable to receive <b>", f"INFO | Delay task `Mail` to {later}"),
+            *task("Bounty", "ERROR | GameStuckError: Wait too long"),
+            *task("Scrimmage", f"INFO | Delay task `Scrimmage` to {soon} (minute=1)"),
+            "INFO | Scheduler: Start task `Shop`", day=datetime.now() - timedelta(days=3))  # it was on since then
+        runs = ba_log.runs(folder, datetime.now() - timedelta(minutes=5))
+        self.assertEqual({k: [r["status"] for r in v] for k, v in runs.items()},
+                         {"Cafe": ["failed", "done"], "Restart": ["done"], "Mail": ["done"], "Bounty": ["failed"],
+                          "Scrimmage": ["again"], "Shop": ["open"]})
+        self.assertEqual(ba_log.runs(folder, datetime.now() + timedelta(minutes=5)), {})
+        self.assertEqual((runs["Cafe"][1]["warnings"], runs["Mail"][0]["warnings"]), ([], ["Unable to receive <b>"]))
+
+        self.ba = (blue_archive.BUSY, {"is_running": True, "tasks": {
+            "running": {"tasks": [{"name": "Shop", "next_run": later}]}, "pending": {"tasks": [{"name": "Circle", "next_run": soon}]},
+            "waiting": {"tasks": [{"name": "Attendance", "next_run": later}]}}})
+        view = data.blue_archive_view(self.records, data.BlueArchive(lambda: self.ba))
+        self.assertEqual({t["name"]: t["status"] for t in view["tasks"]},
+                         {"咖啡廳": "unchecked", "郵件": "unchecked", "懸賞通緝": "failed", "學園交流會": "again", "商店": "running",
+                          "公會": "waiting", "出席簿": "none"})
+        self.assertEqual((view["ok"], view["total"], view["failed"], view["today"][0]["name"]), (2, 7, ["懸賞通緝"], "懸賞通緝"))
+        page = self.web.get("/").text
+        for part in ("行完 2 / 7", "失敗：懸賞通緝", "有警告", "做緊：商店"):
+            self.assertIn(part, page)
+        page = self.web.get("/blue-archive").text
+        for part in ("Unable to receive &lt;b&gt;", "GameStuckError", "（2 次）", "← 總覽"):
+            self.assertIn(part, page)
+
+    def test_blue_archive_tasks_that_were_due_and_not_done(self):
+        (self.root / "blue_archive.toml").write_text('enabled = true\ndaily_times = ["00:00"]', encoding="utf-8")
+        now = datetime.now()
+        answer = {"is_running": False, "tasks": {"pending": {"tasks": [
+            {"name": "Cafe", "next_run": f"{now:%Y-%m-%d} 00:00:00"}, {"name": "Mail", "next_run": f"{now:%Y-%m-%d} 00:00:01"}]}}}
+
+        def statuses(state):
+            view = data.blue_archive_view(self.records, data.BlueArchive(lambda: (state, answer)))
+            return {t["name"]: t["status"] for t in view["today"]}
+        self.assertEqual(statuses(blue_archive.STOPPED), {"咖啡廳": "late", "郵件": "none"})  # that one is for the next time
+        answer["is_running"] = True
+        self.assertEqual(statuses(blue_archive.BUSY), {"咖啡廳": "waiting", "郵件": "waiting"})
+
+    def test_blue_archive_that_ended_during_a_task(self):
+        self.ba_log("INFO | Scheduler: Start task `Shop`", "CRITICAL | Request human takeover")
+        view = data.blue_archive_view(self.records, data.BlueArchive(lambda: (blue_archive.STOPPED, {"is_running": False})))
+        self.assertEqual([(t["status"], t["notes"]) for t in view["tasks"]], [("failed", ["Request human takeover"])])
+
     def test_blue_archive_states(self):
         for state, answer, text in ((blue_archive.CLOSED, {}, "程式未開"), (blue_archive.BUSY, {}, "冇回應"),
                                     (blue_archive.STOPPED, {"is_running": False}, "停咗")):
             ba = data.BlueArchive(lambda: (state, answer))
             self.assertIn(text, data.blue_archive_view(self.records, ba)["text"])
-        (self.root / "blue_archive.toml").write_text('enabled = true\ndaily_time = "03:00"', encoding="utf-8")
+        (self.root / "blue_archive.toml").write_text('enabled = true\ndaily_times = ["03:00"]', encoding="utf-8")
         self.assertNotIn("03:00", data.blue_archive_view(self.records, ba)["text"])  # nobody would start it
         self.alive()
         self.assertEqual(data.blue_archive_view(self.records, ba)["text"], "停咗，03:00 自動開始")

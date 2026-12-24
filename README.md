@@ -31,6 +31,9 @@ python -m venv .venv
 - **Failure**: the task is stopped, the game is restarted, and the task is tried once more. Then the next task goes on.
 - **Report for an AI agent**: each failure gets a folder in `records/errors/` with screenshots and `report.md`. Paste `report.md`
   and attach `screen_at_failure.png`. Folders are removed after 30 days.
+- **Proof**: of each task that went through, the last screens before it went back to the home page (`home_step` in the
+  settings) are in `records/proof/`, also for 30 days. "ok" only means that all steps went through. Nothing checks in the
+  game yet whether it worked, so the portal shows it as 未驗收.
 - **History**: `records/runs.db` (SQLite), log in `records/<name>.log`. Nothing in `records/` goes to git.
 - **Exit code**: 0 all tasks ok, 1 some failed, 2 could not run, 3 stopped from the portal.
 - It does not start while the Blue Archive bot is running, because both use MuMu instance 0. Between tasks it checks again
@@ -51,12 +54,14 @@ python -m venv .venv
   not repeated, because each task was already tried twice. A run that could not finish (emulator, crash, restart of the PC)
   is tried again after 15 minutes or more, at most 3 runs in total.
 - **Blue Archive**: the scheduler waits until that bot has no task to do, stops it through its portal, closes its game, does
-  the runs, and starts it again. It never stops it in the middle of a task, so while Blue Archive is stuck or waits for
+  the runs, and starts it again. It never stops it in the middle of a task (its log tells when
+  a task is over, its API says so too early), so while Blue Archive is stuck or waits for
   maintenance, the others wait too. A Blue Archive bot that you stopped yourself stays stopped;
   the scheduler only makes sure for 5 minutes that it is not just starting.
-- **Blue Archive every day**: at `daily_time` in `blue_archive.toml` the scheduler starts that bot if it is off, and has the
-  portal open its program if that is closed. The bot then does its own tasks at their own times and stays on. If you stop
-  it, it stays off until the next daily time. If the PC was off at that time, it starts as soon as it can.
+- **Blue Archive twice a day**: at each of `daily_times` in `blue_archive.toml` the scheduler starts that bot if it is off, and
+  has the portal open its program if that is closed. The bot does what is due. When its next task is more than 30 minutes
+  away, the scheduler stops it and closes its game until the next of these times, also when you started it yourself. If you
+  stop it, it stays off until the next one. If the PC was off at that time, it starts as soon as it can.
 - **Requests of the portal**: in the tables `request` and `state` of `records/runs.db`. Only the scheduler carries them out, so
   two bots never use the emulator at once. (While it is closed, the portal starts and stops Blue Archive.) A run that was
   stopped or taken back there does not start again before the next daily time. After the scheduler was off for more than
@@ -76,7 +81,8 @@ python -m venv .venv
   Closing the scheduler first stops a run and gives the emulator back. Programs that you opened by hand are recognised.
   What they print is in `records/programs/`. The portal itself is opened by the supervisor in `my-tiny-scripts`.
 - **Needs the scheduler** for "run now" and "stop" of a bot. Without it those buttons are off, and everything else still works.
-- **Today** begins at the bot's daily time, as for the scheduler.
+- **First page**: today's tasks of all bots, those that need a look first. Click a BrownDust2 task to see what the bot saw.
+- **Today** begins at the bot's daily time, as for the scheduler. For Blue Archive, at the first of its times.
 - **Only some tasks**: opens and closes the game around them, and does not count as the daily run.
 - **Settings**: changes only the values in `bots/<name>.toml`, comments stay. The runner's check comes first, and nothing is
   saved when it finds a problem. The last 50 versions are in `records/settings-backup/`. The order of tasks can only be
@@ -85,7 +91,7 @@ python -m venv .venv
   The button copies all of it for an AI agent.
 - **Blue Archive**: shows what it does now and next, and starts or stops its bot. The scheduler does that, or the
   portal itself while the scheduler is closed. Its API does not
-  tell whether a task worked, so history, errors and settings are in its own portal. A bot that you start in its own
+  tell what a task did, so the results come from its log (`runner/ba_log.py`). Settings and more are in its own portal. A bot that you start in its own
   portal goes around the scheduler; the runner notices it before its next task and stops.
 - **Access**: it only listens on this PC (127.0.0.1), and every page needs the password. Wrong passwords make it wait
   longer and longer. Do not open its port in the firewall or router. From elsewhere, use

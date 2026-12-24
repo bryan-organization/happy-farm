@@ -14,6 +14,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 os.environ["BLUE_ARCHIVE_URL"] = "http://127.0.0.1:1"
+from runner import ba_log  # noqa: E402
 from runner import blue_archive as real_ba  # noqa: E402
 from runner.farm import emulator_lock  # noqa: E402
 from runner.records import Records  # noqa: E402
@@ -28,12 +29,15 @@ class FakeBA:
 
     def __init__(self, state):
         self.now, self.calls, self.obeys, self.answers = state, [], True, True
+        self.following = []  # when its next tasks are
 
     def state(self):
         return self.now
 
     def details(self):
-        return self.now, {} if self.now == self.CLOSED or not self.answers else {"is_running": True}
+        waiting = [{"name": "Cafe", "next_run": f"{t:%Y-%m-%d %H:%M:%S}"} for t in self.following]
+        return self.now, {} if self.now == self.CLOSED or not self.answers else {
+            "is_running": True, "tasks": {"waiting": {"count": len(waiting), "tasks": waiting}}}
 
     def is_off(self):
         return self.now in (self.CLOSED, self.STOPPED)
@@ -61,7 +65,7 @@ class SchedulerTest(unittest.TestCase):
         self.bot = SimpleNamespace(id="t", name="Test", emulator_index=0, daily_time=time(0, 0))
         self.ran, self.results, self.asked = [], [], []
         self.during = lambda stop_asked: None
-        self.ba_time = None
+        self.ba_times = []
 
     def scheduler(self, ba):
         def run(bot, tasks, stop_asked):
@@ -77,7 +81,7 @@ class SchedulerTest(unittest.TestCase):
             self.records.end_run(run_id, status)
             return {"ok": 0, "failed": 1, "error": 2, "cancelled": 3}[status]
         made = core.Scheduler(self.records, lambda: [self.bot], run, ba, lambda: ba.calls.append("close game"),
-                              lambda: self.ba_time)
+                              lambda: self.ba_times)
         made.off_since = datetime.now() - core.OFF_FOR  # it has been off for long enough
         return made
 
@@ -320,7 +324,7 @@ class SchedulerTest(unittest.TestCase):
 
     def daily(self, ba, days_ago=1):
         """A scheduler that dealt with Blue Archive's daily time so many days ago."""
-        self.bot.daily_time, self.ba_time = None, time(0, 0)
+        self.bot.daily_time, self.ba_times = None, [time(0, 0)]
         midnight = datetime.combine(datetime.now().date(), time(0, 0))
         self.records.set_state(core.BA_DAY, (midnight - timedelta(days=days_ago)).isoformat())
         return self.scheduler(ba)
@@ -347,7 +351,7 @@ class SchedulerTest(unittest.TestCase):
         ba = FakeBA(FakeBA.STOPPED)
         self.daily(ba, days_ago=0).tick()
         scheduler = self.daily(ba)
-        self.ba_time = None
+        self.ba_times = []
         scheduler.tick()
         self.assertEqual(ba.calls, [])
 
@@ -408,14 +412,55 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual((ba.calls, self.ran), (["start"], []))
         ba.now = ba.IDLE
         scheduler.tick()
-        self.assertEqual((ba.calls, self.ran), (["start", "stop", "close game", "start"], ["t"]))
+        # Its tasks are done, so it stays off, and the other one does not wait to see whether it is just starting
+        self.assertEqual((ba.calls, self.ran), (["start", "stop", "close game"], ["t"]))
+
+    def test_blue_archive_rests_when_its_tasks_are_done(self):
+        ba = FakeBA(FakeBA.BUSY)
+        scheduler = self.daily(ba, days_ago=0)
+        scheduler.tick()
+        ba.now, ba.following = ba.IDLE, [datetime.now() + timedelta(hours=3), datetime.now() + timedelta(minutes=1)]
+        scheduler.tick()
+        self.assertEqual(ba.calls, [])  # it tries something again in a minute
+        ba.following = ba.following[:1]
+        ba.obeys = False
+        scheduler.tick()
+        ba.obeys = True
+        scheduler.tick()
+        scheduler.tick()
+        self.assertEqual((ba.calls, scheduler.borrowed.exists()), (["stop", "stop", "close game"], False))
+
+    def test_blue_archive_does_not_rest_without_times_or_during_a_run(self):
+        ba = FakeBA(FakeBA.IDLE)
+        scheduler = self.daily(ba, days_ago=0)
+        lock = emulator_lock(self.folder, 0)
+        scheduler.tick()
+        lock.release()
+        self.ba_times = []
+        scheduler.tick()
+        self.assertEqual(ba.calls, [])
+
+    def test_blue_archive_starts_at_each_of_its_times(self):
+        now, ba = datetime.now().replace(microsecond=0), FakeBA(FakeBA.STOPPED)
+        scheduler = self.daily(ba)
+        self.ba_times = [(now - timedelta(hours=h)).time() for h in (2, 1)]
+        self.records.set_state(core.BA_DAY, (now - timedelta(hours=2)).isoformat())  # the first one was done
+        scheduler.tick()
+        self.assertEqual((ba.calls, self.records.get_state(core.BA_DAY)[0]),
+                         (["start"], (now - timedelta(hours=1)).isoformat()))
+
+    def test_next_time(self):
+        times, day = [time(3, 0), time(15, 0)], datetime(2026, 12, 24)
+        for hour, following in ((2, day.replace(hour=3)), (3, day.replace(hour=15)), (16, datetime(2026, 12, 25, 3))):
+            self.assertEqual(core.next_time(times, day.replace(hour=hour)), following)
 
     def test_blue_archive_settings(self):
-        self.assertEqual(core.blue_archive_time(), time(3, 0))
+        self.assertEqual(core.blue_archive_times(), [time(3, 0), time(15, 0)])
         file = self.folder / "blue_archive.toml"
-        for text in ("", "enabled = true", 'enabled = true\ndaily_time = "25:00"', 'enabled = false\ndaily_time = "03:00"'):
+        for text in ("", "enabled = true", 'enabled = true\ndaily_times = ["25:00"]', "enabled = true\ndaily_times = 3",
+                     'enabled = false\ndaily_times = ["03:00"]'):
             file.write_text(text, encoding="utf-8")
-            self.assertIsNone(core.blue_archive_time(self.folder))
+            self.assertEqual(core.blue_archive_times(self.folder), [])
 
     def test_unknown_bot_is_refused(self):
         self.records.ask("nobody", "run")
@@ -516,6 +561,26 @@ class PortalTest(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.logs = Path(tmp.name)
+        patch = mock.patch.object(ba_log, "FOLDER", self.logs)  # not the log of the real bot
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_task_that_goes_on_after_it_chose_its_next_time(self):
+        """As ClearAP does: nothing is due any more, but it still claims rewards."""
+        idle = json.dumps({"is_running": True, "tasks": {"running": {"count": 0}, "pending": {"count": 0}}}).encode()
+        file, text = self.logs / "2026-12-24_aas.txt", ""
+        for line, state in (("Start scheduler loop: aas", real_ba.IDLE), ("Scheduler: Start task `ClearAP`", real_ba.BUSY),
+                            ("Delay task `ClearAP` to 2026-12-25 03:00:00", real_ba.BUSY),
+                            ("Scheduler: End task `ClearAP`", real_ba.IDLE), ("Scheduler: Start task `Mail`", real_ba.BUSY),
+                            ("Start scheduler loop: aas", real_ba.IDLE)):  # it was stopped during that task, and started again
+            text += f"2026-12-24 15:12:58.430 | INFO | {line}   \n"
+            file.write_text(text, encoding="utf-8")
+            self.assertEqual(self.ask(200, idle), state, line)
 
     def test_states(self):
         def answer(on, running=0, pending=0, **more):

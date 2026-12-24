@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% from "parts.html" import badge %}
+{% block title %}{{ name }}：{{ t.task }}{% endblock %}
+{% block body %}
+<p><a href="{{ url_for('bot', bot_id=bot_id) }}">← {{ name }}</a></p>
+<div class="row"><h1>{{ name }}：{{ t.task }}</h1>{{ badge(t | task_status, STATUS) }}</div>
+<p>{{ t.started | clock }}，用咗 {{ t.seconds | length_of_time }}</p>
+{% if images %}
+<p><small>Bot 做呢個任務時最後見到嘅畫面，由舊到新，返主頁之前嗰啲。</small></p>
+<div class="proof">{% for i in images %}<a href="{{ url_for('proof_image', task_run=t.id, name=i) }}"><img src="{{ url_for('proof_image', task_run=t.id, name=i) }}" alt="第 {{ loop.index }} 張畫面" loading="lazy"></a>{% endfor %}</div>
+{% else %}<p>畫面過咗 30 日，已經刪除。</p>{% endif %}
+{% endblock %}

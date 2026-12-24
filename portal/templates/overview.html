@@ -1,12 +1,10 @@
 {% extends "base.html" %}
-{% from "parts.html" import program, run_or_stop, error_list %}
+{% from "parts.html" import program, run_or_stop, error_list, badge, today, task_link, ba_buttons, scheduler_off %}
 {% block body %}
-<h1>總覽</h1>
+<h1>今日進度</h1>
 <div id="live">
-<section class="card">
-{{ program(token, programs.scheduler, 'Scheduler', '到時間自動做任務') }}
-{{ program(token, programs.blue_archive, 'Blue Archive 程式', '佢自己個 portal，開咗唔等於開始做任務') }}
-</section>
+{{ scheduler_off(alive) }}
+<p><small>「未驗收」即係 bot 行完成個流程，但未有嘢去遊戲確認真係做到。BrownDust2 撳入去可以睇 bot 當時見到嘅畫面。</small></p>
 {% for bot in bots %}
 <section class="card">
 <div class="row">
@@ -14,8 +12,12 @@
 <span class="state {{ bot.state }}">{{ bot.text }}</span>
 </div>
 {% if bot.problem %}<p class="bad-text">{{ bot.problem }}</p>{% else %}
-<p>今日完成 {{ bot.ok }} / {{ bot.total }} 個任務{% if bot.failed %}<span class="bad-text">，失敗：{{ bot.failed | join('、') }}</span>{% endif %}</p>
-<progress max="{{ bot.total }}" value="{{ bot.ok }}" aria-label="今日進度"></progress>
+{{ today(bot, STATUS) }}
+<ul class="tasks">
+{% for t in bot.today %}{% set link = task_link(t) | trim if t.row else '' %}
+<li>{% if link %}<a href="{{ link }}">{{ t.name }}</a>{% else %}<span>{{ t.name }}</span>{% endif %} {{ badge(t.status, STATUS) }}</li>
+{% endfor %}
+</ul>
 {% if bot.refused %}<p class="bad-text">{{ bot.refused }}</p>{% endif %}
 <div class="buttons">
 {{ run_or_stop(token, bot, alive) }}
@@ -29,11 +31,23 @@
 <h2><a href="{{ url_for('blue_archive') }}">Blue Archive</a></h2>
 <span class="state {{ 'running' if ba.on else 'idle' }}">{{ ba.text }}</span>
 </div>
+{{ today(ba, STATUS) }}
+<ul class="tasks">
+{% for t in ba.today %}
+<li><span>{{ t.name }}{% if t.notes %} <a href="{{ url_for('blue_archive') }}" class="warn">有警告</a>{% endif %}</span> {{ badge(t.status, STATUS) }}</li>
+{% endfor %}
+</ul>
 {% if ba.refused %}<p class="bad-text">{{ ba.refused }}</p>{% endif %}
+<div class="buttons">{{ ba_buttons(token, ba) }}</div>
 </section>
 {% if recent %}
 <h2 class="apart">最近嘅錯誤</h2>
 {{ error_list(recent) }}
 {% endif %}
+<h2 class="apart">程式</h2>
+<section class="card">
+{{ program(token, programs.scheduler, 'Scheduler', '到時間自動做任務') }}
+{{ program(token, programs.blue_archive, 'Blue Archive 程式', '佢自己個 portal，開咗唔等於開始做任務') }}
+</section>
 </div>
 {% endblock %}

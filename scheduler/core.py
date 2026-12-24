@@ -30,7 +30,8 @@ STOP_LIMIT_SECONDS = 120                    # a runner that was asked to stop is
 FORGET_AFTER = timedelta(minutes=10)        # requests that waited while the scheduler was off for longer
 BLUE_ARCHIVE = "blue_archive"               # targets of a request, all others are bot ids
 SCHEDULER = "scheduler"
-BA_DAY = "blue_archive.day"                 # state: the newest daily time that was dealt with
+BA_DAY = "blue_archive.day"                 # state: the newest of its daily times that was dealt with
+BA_SOON = timedelta(minutes=30)             # that bot stays on when its next task is this near, such as another try
 STOPPED = 3                                 # exit code of the runner
 
 # Why a bot waits. The portal shows these in the user's language.
@@ -59,14 +60,14 @@ def _once(message: str, every: timedelta = timedelta(hours=1)) -> None:
         log.warning(message)
 
 
-def blue_archive_time(root: Path = ROOT) -> clock_time | None:
-    """When to start that bot each day, or None. Also read again on every tick."""
+def blue_archive_times(root: Path = ROOT) -> list[clock_time]:
+    """When to start that bot each day, earliest first. Also read again on every tick."""
     try:
         settings = tomllib.loads((root / "blue_archive.toml").read_text(encoding="utf-8"))
-        return clock_time.fromisoformat(settings["daily_time"]) if settings["enabled"] else None
+        return sorted(clock_time.fromisoformat(t) for t in settings["daily_times"]) if settings["enabled"] else []
     except (OSError, KeyError, ValueError, TypeError) as error:
         _once(f"blue_archive.toml: settings problem, that bot is not started: {type(error).__name__}: {error}")
-        return None
+        return []
 
 
 def last_due(bot: Bot, now: datetime) -> datetime:
@@ -76,6 +77,16 @@ def last_due(bot: Bot, now: datetime) -> datetime:
 def last_time(daily_time: clock_time, now: datetime) -> datetime:
     today = datetime.combine(now.date(), daily_time)
     return today if today <= now else today - timedelta(days=1)
+
+
+def next_time(daily_times: list[clock_time], now: datetime) -> datetime:
+    return min(last_time(t, now) for t in daily_times) + timedelta(days=1)
+
+
+def next_task(answer: dict) -> datetime | None:
+    """When the Blue Archive bot does something again, from the answer of its portal."""
+    times = [datetime.fromisoformat(t["next_run"]) for t in answer.get("tasks", {}).get("waiting", {}).get("tasks", [])]
+    return min(times, default=None)
 
 
 def is_due(bot: Bot, records: Records, now: datetime) -> bool:
@@ -114,8 +125,8 @@ def run_in_process(bot: Bot, tasks: list[str], stop_asked: Callable[[], bool]) -
 
 class Scheduler:
     def __init__(self, records: Records, bots=load_bots, run=run_in_process, ba=blue_archive, close_ba_game=None,
-                 ba_time=blue_archive_time):
-        self.records, self.bots, self.run, self.ba, self.ba_time = records, bots, run, ba, ba_time
+                 ba_times=blue_archive_times):
+        self.records, self.bots, self.run, self.ba, self.ba_times = records, bots, run, ba, ba_times
         self.ba_not_before = datetime.min
         self.close_ba_game = close_ba_game or (lambda: MuMu(ba.EMULATOR).stop_package(ba.PACKAGE))
         self.not_before: dict[str, datetime] = {}
@@ -137,6 +148,7 @@ class Scheduler:
         self.do_stops(bots)
         self.do_blue_archive()
         self.start_blue_archive_daily()
+        self.rest_blue_archive()
         for bot in bots:
             if self.quit_asked():
                 break
@@ -218,8 +230,8 @@ class Scheduler:
             log.info("The user asked to stop the Blue Archive bot")
             self.borrowed.unlink(missing_ok=True)  # it stays off
             self.holding = False
-            if daily_time := self.ba_time():
-                self.records.set_state(BA_DAY, last_time(daily_time, datetime.now()).isoformat())
+            if daily_times := self.ba_times():
+                self.records.set_state(BA_DAY, max(last_time(t, datetime.now()) for t in daily_times).isoformat())
             done = self.ba.is_off() or self.ba.stop()
             message = "" if done else "the Blue Archive bot does not stop"
         elif emulator_in_use(self.records.folder, self.ba.EMULATOR):
@@ -235,11 +247,11 @@ class Scheduler:
         self.records.end_request(request["id"], "done" if done else "refused", message)
 
     def start_blue_archive_daily(self) -> None:
-        """Once for each daily time. If the user stops that bot after that, it stays off until the next one."""
-        daily_time, now = self.ba_time(), datetime.now()
-        if daily_time is None or self.quit_asked():
+        """Once for each of its times. If the user stops that bot after that, it stays off until the next one."""
+        daily_times, now = self.ba_times(), datetime.now()
+        if not daily_times or self.quit_asked():
             return
-        due = last_time(daily_time, now).isoformat()
+        due = max(last_time(t, now) for t in daily_times).isoformat()
         day, _ = self.records.get_state(BA_DAY)
         if not day:
             self.records.set_state(BA_DAY, due)  # new here: begin with the next one, not at once
@@ -248,11 +260,11 @@ class Scheduler:
             return
         state, answer = self.ba.details()
         if state == self.ba.CLOSED:
-            _once("Blue Archive: its daily time has come, asking the portal to open its program")
+            _once("Blue Archive: its time has come, asking the portal to open its program")
             self.records.set_state(f"program.{BLUE_ARCHIVE}", "on")  # see portal/programs.py
             return
         if state == self.ba.STOPPED:
-            log.info("Blue Archive: starting its bot for today")
+            log.info("Blue Archive: starting its bot")
             if not self.ba.start():
                 log.error("The Blue Archive bot does not start, trying again in 5 minutes")
                 self.ba_not_before = now + timedelta(minutes=5)
@@ -262,6 +274,30 @@ class Scheduler:
         self.borrowed.unlink(missing_ok=True)
         self.holding, self.off_since = False, None
         self.records.set_state(BA_DAY, due)
+
+    def rest_blue_archive(self) -> None:
+        """Between its times that bot is off, so that the others do not have to wait for it."""
+        if not self.ba_times() or self.quit_asked() or emulator_in_use(self.records.folder, self.ba.EMULATOR):
+            return
+        state, answer = self.ba.details()
+        if state != self.ba.IDLE:
+            return
+        following = next_task(answer)
+        if following and following - datetime.now() <= BA_SOON:
+            return
+        log.info("Blue Archive: its tasks are done, stopping its bot until its next time")
+        if not self.ba.stop():
+            log.error("The Blue Archive bot does not stop, trying again later")
+            return
+        self.borrowed.unlink(missing_ok=True)
+        self.holding, self.off_since = False, datetime.now() - OFF_FOR  # it is not just starting, a run can begin
+        self.close_game()
+
+    def close_game(self) -> None:
+        try:
+            self.close_ba_game()  # frees memory; its bot opens the game again
+        except (OSError, subprocess.SubprocessError) as error:
+            log.warning("Could not close Blue Archive: %s", error)
 
     def start(self, bot: Bot, request=None) -> None:
         tasks = json.loads(request["tasks"]) if request else []
@@ -317,10 +353,7 @@ class Scheduler:
             log.error("The Blue Archive bot does not stop, trying again later")
             return WAIT_NO_STOP
         self.holding = True
-        try:
-            self.close_ba_game()  # frees memory; its bot opens the game again
-        except (OSError, subprocess.SubprocessError) as error:
-            log.warning("Could not close Blue Archive: %s", error)
+        self.close_game()
         return ""
 
     def give_back(self) -> None:
@@ -399,9 +432,9 @@ def beat(folder: Path, over: threading.Event) -> None:
 
 
 def status(records: Records, now: datetime) -> list[str]:
-    daily_time = blue_archive_time()
+    daily_times = " and ".join(f"{t:%H:%M}" for t in blue_archive_times())
     lines = [f"Blue Archive bot: {blue_archive.state()}, "
-             + (f"starts every day at {daily_time:%H:%M}" if daily_time else "not started by the scheduler")]
+             + (f"starts every day at {daily_times}" if daily_times else "not started by the scheduler")]
     for bot in load_bots():
         run, _ = records.last_run(bot.id, full_only=True)
         last = f"last full run {run['started']} {run['status']} {run['message']}".rstrip() if run else "never ran"

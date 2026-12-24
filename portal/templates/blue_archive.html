@@ -1,22 +1,28 @@
 {% extends "base.html" %}
-{% from "parts.html" import program, post %}
+{% from "parts.html" import program, badge, today, ba_buttons %}
 {% block title %}Blue Archive · Happy Farm{% endblock %}
 {% block body %}
+<p><a href="{{ url_for('overview') }}">← 總覽</a></p>
 <div id="live">
 <div class="row"><h1>Blue Archive</h1><span class="state {{ 'running' if ba.on else 'idle' }}">{{ ba.text }}</span></div>
+{% if ba.refused %}<p class="notice bad">{{ ba.refused }}</p>{% endif %}
+<div class="buttons">
+{{ ba_buttons(token, ba) }}
+<a class="button" href="{{ link }}">佢自己個 portal</a>
+</div>
+<h2 class="apart">今日 <small>由 {{ ba.since | clock }} 計起</small></h2>
+{{ today(ba, STATUS) }}
+<p><small>結果嚟自佢嘅 log，所以做完都只係「未驗收」。英文係 log 原文。</small></p>
+<ul class="list card">
+{% for t in ba.tasks %}
+<li><div><span>{{ t.name }}{% for n in t.notes %}<small class="block {{ 'bad-text' if t.status == 'failed' else 'warn' }}">{{ n }}</small>{% endfor %}
+{% if t.next %}<small class="block">下次：{{ t.next[:16] | clock }} 或之後</small>{% endif %}</span>
+<span class="right">{% if t.last %}<small>{{ t.last.started | clock }}{% if t.times > 1 %}（{{ t.times }} 次）{% endif %}</small> {% endif %}{{ badge(t.status, STATUS) }}</span></div></li>
+{% endfor %}
+</ul>
+<h2 class="apart">程式</h2>
 <section class="card">
 {{ program(token, programs.blue_archive, 'Blue Archive 程式', '佢自己個 portal，開咗唔等於開始做任務') }}
 </section>
-{% if ba.refused %}<p class="notice bad">{{ ba.refused }}</p>{% endif %}
-<div class="buttons">
-{{ post(token, url_for('blue_archive_ask', action='start'), '開始做任務', 'main', '開始 Blue Archive bot？佢會做任務，會用 AP。', ba.on or ba.asked or ba.state == 'closed') }}
-{{ post(token, url_for('blue_archive_ask', action='stop'), '停止', 'danger', '停 Blue Archive bot？佢會停喺當前任務，直到你再開佢。', ba.asked or not (ba.on or ba.borrowed)) }}
-<a class="button" href="{{ link }}">佢自己個 portal</a>
-</div>
-<p><small>設定、歷史同錯誤喺佢自己個 portal。佢嘅 API 冇提供任務成功定失敗。</small></p>
-{% for key, title in (('running', '做緊'), ('pending', '排隊'), ('waiting', '之後')) %}{% if ba.groups[key] %}
-<h2 class="apart">{{ title }}</h2>
-<ul class="list card">{% for t in ba.groups[key] %}<li><div><span>{{ t.name }}</span><small>{{ t.next_run[5:16] }}</small></div></li>{% endfor %}</ul>
-{% endif %}{% endfor %}
 </div>
 {% endblock %}

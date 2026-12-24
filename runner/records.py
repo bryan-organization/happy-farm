@@ -1,5 +1,6 @@
 """History of runs in SQLite, and one folder per failure."""
 import json
+import logging
 import shutil
 import sqlite3
 import subprocess
@@ -11,6 +12,8 @@ from PIL import Image
 from .config import Bot, Task
 from .session import Outcome
 
+log = logging.getLogger("runner")
+
 SCHEMA = """
 create table if not exists run (
     id integer primary key, bot text not null, started text not null, ended text,
@@ -18,7 +21,8 @@ create table if not exists run (
 create table if not exists task_run (
     id integer primary key, run_id integer not null references run(id), task text not null,
     attempt integer not null, started text not null, seconds real, status text not null,
-    reason text not null default '', last_node text not null default '', error_dir text not null default '');
+    reason text not null default '', last_node text not null default '', error_dir text not null default '',
+    proof_dir text not null default '');
 create table if not exists request (
     id integer primary key, created text not null, target text not null, action text not null,
     tasks text not null default '[]', status text not null default 'waiting', message text not null default '');
@@ -27,7 +31,8 @@ create table if not exists state (key text primary key, value text not null, upd
 # run.status: running, ok, failed (some tasks), error (could not go on), stopped (killed or Ctrl+C),
 #   cancelled (stopped or skipped in the portal, so the scheduler does not start it again that day).
 # run.is_full: 0 when only some tasks were asked for, so it does not count as the daily run.
-# task_run.status: running, ok, failed.
+# task_run.status: running, ok, failed. ok means that all steps went through, not that the game was checked.
+# task_run.proof_dir: screens the bot saw during a task that is ok.
 # request: what the portal asks the scheduler to do. target is a bot id, blue_archive or scheduler, action is run, start or stop,
 #   tasks is empty for a full run. status: waiting, done, refused.
 # state: what the scheduler tells the portal, see scheduler/core.py, and what the portal keeps open, see portal/programs.py.
@@ -41,15 +46,17 @@ class Records:
     def __init__(self, folder: Path):
         folder.mkdir(parents=True, exist_ok=True)
         self.folder = folder
-        self.errors = folder / "errors"
+        self.errors, self.proofs = folder / "errors", folder / "proof"
         self.db = sqlite3.connect(folder / "runs.db", isolation_level=None)
         self.db.row_factory = sqlite3.Row
         self.db.execute("pragma journal_mode=wal")  # the portal can read while a run writes
         self.db.executescript(SCHEMA)
-        for column in ("is_full", "stop_asked"):
-            if column not in [c["name"] for c in self.db.execute("pragma table_info(run)")]:
+        for table, column, kind in (("run", "is_full", "integer not null default 0"),
+                                    ("run", "stop_asked", "integer not null default 0"),
+                                    ("task_run", "proof_dir", "text not null default ''")):
+            if column not in [c["name"] for c in self.db.execute(f"pragma table_info({table})")]:
                 try:
-                    self.db.execute(f"alter table run add column {column} integer not null default 0")
+                    self.db.execute(f"alter table {table} add column {column} {kind}")
                 except sqlite3.OperationalError as error:
                     if "duplicate column" not in str(error):  # another process was first
                         raise
@@ -108,10 +115,10 @@ class Records:
         return self.db.execute("insert into task_run (run_id, task, attempt, started, status) "
                                "values (?,?,?,?,'running')", (run_id, task, attempt, now())).lastrowid
 
-    def end_task(self, row: int, outcome: Outcome, error_dir: str = "") -> None:
-        self.db.execute("update task_run set seconds=?, status=?, reason=?, last_node=?, error_dir=? where id=?",
+    def end_task(self, row: int, outcome: Outcome, error_dir: str = "", proof_dir: str = "") -> None:
+        self.db.execute("update task_run set seconds=?, status=?, reason=?, last_node=?, error_dir=?, proof_dir=? where id=?",
                         (round(outcome.seconds, 1), "ok" if outcome.ok else "failed", outcome.reason,
-                         outcome.last_node, error_dir, row))
+                         outcome.last_node, error_dir, proof_dir, row))
 
     def last_run(self, bot_id: str, full_only: bool = False):
         run = self.db.execute("select * from run where bot=? and is_full>=? order by id desc limit 1",
@@ -121,9 +128,23 @@ class Records:
 
     def remove_old(self, days: int = 30) -> None:
         limit = datetime.now() - timedelta(days=days)
-        for folder in self.errors.glob("*") if self.errors.is_dir() else []:
+        for folder in (*self.errors.glob("*"), *self.proofs.glob("*")):
             if folder.is_dir() and datetime.fromtimestamp(folder.stat().st_mtime) < limit:
                 shutil.rmtree(folder, ignore_errors=True)
+
+    def save_proof(self, bot: Bot, task: Task, outcome: Outcome) -> str:
+        """For people to look at, so smaller than the pictures of a failure."""
+        if not outcome.proof:
+            return ""
+        folder = self.proofs / f"{datetime.now():%Y-%m-%d_%H%M%S}_{bot.id}_{task.name}"
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            for i, (seconds, image) in enumerate(outcome.proof, 1):
+                Image.fromarray(image[:, :, ::-1].copy()).save(folder / f"{i}_{seconds:.0f}s.jpg", quality=80)
+        except OSError as error:  # never worth failing a task for
+            log.warning("Could not keep the screens of %s: %s", task.name, error)
+            return ""
+        return str(folder)
 
     def save_error(self, bot: Bot, task: Task, attempt: int, outcome: Outcome, texts: list) -> Path:
         folder = self.errors / f"{datetime.now():%Y-%m-%d_%H%M%S}_{bot.id}_{task.name}_{attempt}"

@@ -19,6 +19,7 @@ from maa.toolkit import Toolkit
 from .config import Bot, Task
 
 log = logging.getLogger("runner")
+PROOF_SCREENS = 4
 
 
 class SessionError(Exception):
@@ -47,6 +48,7 @@ class Outcome:
     last_node: str = ""
     waiting_for: list[str] = field(default_factory=list)
     screens: list = field(default_factory=list)  # (seconds, BGR image), oldest first
+    proof: list = field(default_factory=list)    # the same, the last screens before the task went back home
 
 
 class _Watcher(ContextEventSink):
@@ -103,6 +105,22 @@ def check_references(bot: Bot, resource: Resource) -> list[str]:
     return problems
 
 
+def steps_from(resource: Resource, name: str) -> set[str]:
+    """This step and all that can follow it."""
+    seen, todo = set(), [name] if name else []
+    while todo:
+        name = re.sub(r"^\[.*?\]", "", todo.pop())
+        if name in seen:
+            continue
+        seen.add(name)
+        node = resource.get_node_data(name) or {}
+        for key in ("next", "on_error"):
+            following = node.get(key) or []
+            todo += [n if isinstance(n, str) else n["name"]
+                     for n in ([following] if isinstance(following, str) else following)]
+    return seen
+
+
 def check_agent(resource: Resource, tasks: list[Task]) -> list[str]:
     """Finds tasks with steps written in the bot's own Python agent, which the runner cannot run yet.
     Without the agent such a step never matches, and the task could go on past it."""
@@ -130,6 +148,7 @@ class Session:
         self.bot = bot
         self.resource = load_resource(bot, maa_dir)
         problems = check_references(bot, self.resource) + check_agent(self.resource, tasks)
+        self.home_steps = steps_from(self.resource, bot.home_step)
         if problems:
             raise SessionError("; ".join(problems))
         self.controller = AdbController(str(adb_path), serial,
@@ -149,13 +168,14 @@ class Session:
     def run(self, task: Task) -> Outcome:
         self.watcher.reset()
         screens: deque = deque(maxlen=6)
+        proof: deque = deque(maxlen=PROOF_SCREENS)
         start = time.monotonic()
         reason = ""
         job = self.tasker.post_task(task.entry, task.override)
         try:
             while not job.done:
                 time.sleep(0.5)
-                self._keep_screen(screens, start)
+                self._keep_screen(screens, proof, start)
                 if self.should_stop():
                     self._stop(job)
                     raise Stopped
@@ -170,11 +190,16 @@ class Session:
         if not ok:
             if not reason:
                 reason = f"after step {w.last_node}, none of the expected screens appeared"
+        # A task that ends where it worked, such as on a page with its result, is seen best at the end
+        at_home = bool(w.steps) and w.steps[-1].node in self.home_steps
+        if not ok or not at_home or not proof:
             image = self.screenshot()
             if image is not None:
-                screens.append((time.monotonic() - start, image))
+                shot = (time.monotonic() - start, image)
+                screens.append(shot)
+                proof.append(shot)
         return Outcome(ok, reason, time.monotonic() - start, list(w.steps), w.last_node,
-                       list(w.waiting_for), list(screens))
+                       list(w.waiting_for), list(screens), list(proof))
 
     def _stop(self, job) -> None:
         self.tasker.post_stop()
@@ -184,13 +209,17 @@ class Session:
                 raise SessionError("MaaFramework does not stop, giving up on this run")
             time.sleep(0.5)
 
-    def _keep_screen(self, screens: deque, start: float) -> None:
+    def _keep_screen(self, screens: deque, proof: deque, start: float) -> None:
         """Keeps the last few different screens."""
-        steps = len(self.watcher.steps)
+        done = self.watcher.steps
+        steps = len(done)
         if not steps or (screens and getattr(self, "_seen", None) == steps):
             return  # nothing captured yet, or no new step
         try:
-            screens.append((time.monotonic() - start, self.controller.cached_image.copy()))
+            shot = (time.monotonic() - start, self.controller.cached_image.copy())
+            screens.append(shot)
+            if done[steps - 1].node not in self.home_steps:
+                proof.append(shot)
             self._seen = steps
         except Exception:
             pass

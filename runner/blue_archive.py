@@ -3,6 +3,8 @@ import json
 import os
 import urllib.request
 
+from . import ba_log
+
 URL = os.environ.get("BLUE_ARCHIVE_URL", "http://127.0.0.1:23467")  # another address only for tests
 EMULATOR = 0
 PACKAGE = "com.YostarJP.BlueArchive"
@@ -31,7 +33,8 @@ def details(timeout: int = 15) -> tuple[str, dict]:
     tasks = status.get("tasks", {})
     if "error" in tasks or "running" not in tasks or "pending" not in tasks:
         return BUSY, status
-    return (BUSY if tasks["running"]["count"] or tasks["pending"]["count"] else IDLE), status
+    busy = tasks["running"]["count"] or tasks["pending"]["count"] or ba_log.in_a_task()
+    return (BUSY if busy else IDLE), status
 
 
 def state() -> str:

@@ -19,6 +19,20 @@
 </div>
 {% endmacro %}
 
+{% macro today(p, STATUS) %}
+<p>行完 {{ p.ok }} / {{ p.total }}，已驗收 0{% if p.failed %}<span class="bad-text">，失敗：{{ p.failed | join('、') }}</span>{% endif %}</p>
+<progress max="{{ p.total or 1 }}" value="{{ p.ok }}" aria-label="今日進度"></progress>
+{% endmacro %}
+
+{% macro task_link(t) %}
+{% if t.row.error_dir %}{{ url_for('task_error', task_run=t.row.id) }}{% elif t.row.proof_dir %}{{ url_for('task_proof', task_run=t.row.id) }}{% endif %}
+{% endmacro %}
+
+{% macro ba_buttons(token, ba) %}
+{{ post(token, url_for('blue_archive_ask', action='start'), '開始做任務', 'main', '開始 Blue Archive bot？佢會做任務，會用 AP。', ba.on or ba.asked or ba.state == 'closed') }}
+{{ post(token, url_for('blue_archive_ask', action='stop'), '停止', 'danger', '停 Blue Archive bot？佢會停喺當前任務，直到你再開佢，或者下次自動開始。', ba.asked or not (ba.on or ba.borrowed)) }}
+{% endmacro %}
+
 {% macro run_or_stop(token, bot, alive) %}
 {% if bot.state in ('running', 'waiting') %}
 {{ post(token, url_for('stop', bot_id=bot.id), '停止', 'danger',

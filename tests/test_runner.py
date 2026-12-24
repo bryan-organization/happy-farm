@@ -56,8 +56,8 @@ class Base(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
-        (self.root / "bots").mkdir()
+        self.root = Path(tmp.name) / "farm"  # what is next to it is also only for the tests
+        (self.root / "bots").mkdir(parents=True)
         pipeline = self.root / "bot" / "assets" / "resource" / "pipeline"
         pipeline.mkdir(parents=True)
         (pipeline / "a.json").write_text(json.dumps({"Row": {"expected": "base"}}), encoding="utf-8")
@@ -100,7 +100,7 @@ class FakeSession:
         ok = results.pop(0) if results else True
         image = np.zeros((720, 1280, 3), dtype=np.uint8)
         return Outcome(ok, "" if ok else "nothing appeared", 1.0, [Step(0.5, "Hunt", True, "read this")],
-                       "Hunt", ["Row"], [] if ok else [(0.1, image), (0.9, image)])
+                       "Hunt", ["Row"], [] if ok else [(0.1, image), (0.9, image)], [(0.4, image), (0.9, image)])
 
     def read_screen(self, image):
         return [((1, 2, 3, 4), "購買", 0.9)]
@@ -159,6 +159,48 @@ class FarmTest(Base):
         for part in ("nothing appeared", "read this", "購買", "pipeline/a.json", '"expected": "goblin"'):
             self.assertIn(part, text)
         self.assertEqual({p.name for p in folder.iterdir()}, {"report.md", "screen_1.png", "screen_at_failure.png"})
+
+    def test_screens_of_a_task_that_went_through_are_kept(self):
+        _, _, (_, rows) = self.go(hunt=[False])
+        for row in rows:
+            self.assertEqual(bool(row["proof_dir"]), row["status"] == "ok")
+        self.assertEqual(sorted(p.name for p in Path(rows[0]["proof_dir"]).iterdir()), ["1_0s.jpg", "2_1s.jpg"])
+
+    def test_old_database_gets_the_new_column(self):
+        folder = self.root / "records"
+        records = Records(folder)
+        records.db.execute("alter table task_run drop column proof_dir")
+        records.db.close()
+        records = Records(folder)
+        self.addCleanup(records.db.close)
+        records.end_task(records.start_task(records.start_run("t"), "hunt", 1), Outcome(True), "", "somewhere")
+        self.assertEqual(records.last_run("t")[1][0]["proof_dir"], "somewhere")
+
+    def session(self, *steps):
+        """A task that goes through these steps, one at each look."""
+        session, todo = Session.__new__(Session), list(steps)
+        job = SimpleNamespace(done=False, succeeded=True)
+        watcher = SimpleNamespace(steps=[], last_node="", waiting_for=[])
+        watcher.reset = watcher.steps.clear
+
+        def look(_):
+            if todo:
+                watcher.steps.append(Step(0, todo.pop(0), True))
+                session.controller.cached_image = np.full((1, 1, 3), len(watcher.steps), dtype=np.uint8)
+            else:
+                job.done = True
+        session.watcher, session.tasker = watcher, SimpleNamespace(post_task=lambda *a: job)
+        session.controller = SimpleNamespace(cached_image=None)
+        session.home_steps, session.should_stop = {"GoHome", "Home"}, lambda: False
+        session.screenshot = lambda: np.full((1, 1, 3), 99, dtype=np.uint8)
+        with mock.patch("runner.session.time.sleep", look):
+            return [int(image[0, 0, 0]) for _, image in session.run(self.load().task("mail")).proof]
+
+    def test_proof_is_from_before_the_way_home(self):
+        self.assertEqual(self.session("GoHome", "Open", "Claim", "GoHome", "Home"), [2, 3])
+        self.assertEqual(self.session("Open", "Claim", "Done"), [1, 2, 3, 99])  # ends on its own page
+        self.assertEqual(self.session("GoHome", "Home"), [99])
+        self.assertEqual(self.session(*"abcdef", "Home"), [3, 4, 5, 6])
 
     def test_run_that_died_is_closed_by_the_next_one(self):
         records = Records(self.root / "records")

@@ -10,7 +10,7 @@
 {% if tasks %}
 <ul class="list card">
 {% for t in tasks %}
-<li><div><span>{{ t.task }}{% if t.attempt > 1 %} <small>第 {{ t.attempt }} 次</small>{% endif %}
+<li><div><span>{% if t.proof_dir %}<a href="{{ url_for('task_proof', task_run=t.id) }}">{{ t.task }}</a>{% else %}{{ t.task }}{% endif %}{% if t.attempt > 1 %} <small>第 {{ t.attempt }} 次</small>{% endif %}
 {% if t | task_status == 'failed' %}<small class="block bad-text">{{ t.reason }}{% if t.error_dir %}
  <a href="{{ url_for('task_error', task_run=t.id) }}">睇報告</a>{% endif %}</small>{% endif %}</span>
 <span class="right"><small>{{ t.started | clock }} {{ t.seconds | length_of_time }}</small> {{ badge(t | task_status, STATUS) }}</span></div></li>

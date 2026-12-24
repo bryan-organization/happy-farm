@@ -7,6 +7,7 @@ package = "com.neowizgames.game.browndust2"
 
 start_task = "啟動遊戲"      # also used to restart the game after a failure
 end_task = "結束遊戲"        # always runs last, even after failures
+home_step = "MakeSureAtHome"  # goes back to the home page. Screens after it say nothing about a task, so they are not kept
 
 task_limit_seconds = 300    # a task that takes longer is stopped and counts as failed
 retries = 1                 # tries again after restarting the game

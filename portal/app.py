@@ -14,7 +14,8 @@ from . import data, settings
 from .auth import Gate
 from .programs import Keeper
 
-STATUS = {"ok": "完成", "failed": "失敗", "running": "做緊", "error": "未能完成", "stopped": "中斷", "cancelled": "已停止"}
+STATUS = {"ok": "完成", "failed": "失敗", "running": "做緊", "error": "未能完成", "stopped": "中斷", "cancelled": "已停止",
+          "unchecked": "未驗收", "again": "會再試", "late": "到時間未做", "waiting": "排隊"}
 
 
 class Sessions(SecureCookieSessionInterface):
@@ -234,6 +235,20 @@ def create_app(root: Path, folder: Path, config: dict, keeper: Keeper, ba: data.
     def task_image(task_run, name):
         _, where = data.report_folder(records(), task_run) or abort(404)
         if not name.endswith(".png"):
+            abort(404)
+        return send_from_directory(where, name)
+
+    @app.get("/tasks/<int:task_run>")
+    def task_proof(task_run):
+        row, where = data.report_folder(records(), task_run, "proof") or abort(404)
+        images = sorted(p.name for p in where.glob("*.jpg"))
+        return render_template("proof.html", t=row, images=images, bot_id=row["bot"],
+                               name=names().get(row["bot"], row["bot"]))
+
+    @app.get("/tasks/<int:task_run>/<name>")
+    def proof_image(task_run, name):
+        _, where = data.report_folder(records(), task_run, "proof") or abort(404)
+        if not name.endswith(".jpg"):
             abort(404)
         return send_from_directory(where, name)
 
