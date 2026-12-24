@@ -28,9 +28,9 @@ create table if not exists state (key text primary key, value text not null, upd
 #   cancelled (stopped or skipped in the portal, so the scheduler does not start it again that day).
 # run.is_full: 0 when only some tasks were asked for, so it does not count as the daily run.
 # task_run.status: running, ok, failed.
-# request: what the portal asks the scheduler to do. target is a bot id or blue_archive, action is run, start or stop,
+# request: what the portal asks the scheduler to do. target is a bot id, blue_archive or scheduler, action is run, start or stop,
 #   tasks is empty for a full run. status: waiting, done, refused.
-# state: what the scheduler tells the portal, see scheduler/core.py.
+# state: what the scheduler tells the portal, see scheduler/core.py, and what the portal keeps open, see portal/programs.py.
 
 
 def now() -> str:

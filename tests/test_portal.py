@@ -12,6 +12,7 @@ from test_runner import SETTINGS, Base  # noqa: E402  also sets BLUE_ARCHIVE_URL
 
 from portal import auth, data, settings  # noqa: E402
 from portal.app import create_app  # noqa: E402
+from portal.programs import FAILED, OFF, ON, Keeper  # noqa: E402
 from runner import blue_archive  # noqa: E402
 from runner.config import ROOT  # noqa: E402
 from runner.records import Records  # noqa: E402
@@ -35,7 +36,8 @@ class Pages(Base):
         self.problem, self.checked = "", []
         self.ba = (blue_archive.IDLE, {"is_running": True, "tasks": {"waiting": {"count": 1, "tasks": [
             {"name": "Cafe", "next_run": "2026-12-24 04:00:00"}]}}})
-        self.app = create_app(self.root, self.folder, CONFIG, data.BlueArchive(lambda: self.ba), self.check)
+        self.keeper = Keeper(self.root, self.folder)  # not started, so it opens nothing
+        self.app = create_app(self.root, self.folder, CONFIG, self.keeper, data.BlueArchive(lambda: self.ba), self.check)
         self.web = self.app.test_client()
 
     def check(self, bot_id, file=None, only=()):
@@ -53,7 +55,7 @@ class Pages(Base):
         return self.web.post(path, data=form, follow_redirects=True)
 
     def alive(self):
-        self.records.set_state("alive", "")
+        self.records.set_state("alive", "1")
 
     def asked(self):
         return [(r["target"], r["action"], r["tasks"]) for r in self.records.waiting_requests()]
@@ -66,7 +68,7 @@ class LoginTest(Pages):
         for path in ("/", "/bots/t", "/bots/t/settings", "/errors", "/errors/task/1", "/errors/task/1/a.png", "/runs/1",
                      "/blue-archive", "/nothing"):
             self.assertEqual(self.web.get(path).headers.get("Location"), "/login", path)
-        for path in ("/bots/t/run", "/bots/t/stop", "/bots/t/settings", "/blue-archive/start"):
+        for path in ("/bots/t/run", "/bots/t/stop", "/bots/t/settings", "/blue-archive/start", "/programs/scheduler/open"):
             self.assertEqual(self.web.post(path, data={"token": token}).headers.get("Location"), "/login", path)
         self.assertEqual(self.asked(), [])
 
@@ -153,10 +155,10 @@ class ProgressTest(Pages):
     def test_overview(self):
         self.run_of(("start", True), ("hunt", False), ("mail", True), status="failed")
         page = self.web.get("/").text
-        for part in ("Test", "今日完成 2 / 4", "失敗：hunt", "等緊下個任務 2026-12-24 04:00", "Scheduler 冇開"):
+        for part in ("Test", "今日完成 2 / 4", "失敗：hunt", "等緊下個任務 2026-12-24 04:00", "到時間自動做任務"):
             self.assertIn(part, page)
         self.alive()
-        self.assertNotIn("Scheduler 冇開", self.web.get("/").text)
+        self.assertNotIn("Scheduler 未開", self.web.get("/bots/t").text)
 
     def test_stopped_by_the_user_is_not_a_failure(self):
         self.run_of(("start", True))
@@ -248,10 +250,14 @@ class ProgressTest(Pages):
         self.assertIn("讀唔到設定", self.web.get("/bots/t/settings", follow_redirects=True).text)
 
     def test_blue_archive_states(self):
-        for state, answer, text in ((blue_archive.CLOSED, {}, "個 portal 冇開"), (blue_archive.BUSY, {}, "冇回應"),
-                                    (blue_archive.STOPPED, {"is_running": False}, "熄咗")):
+        for state, answer, text in ((blue_archive.CLOSED, {}, "程式未開"), (blue_archive.BUSY, {}, "冇回應"),
+                                    (blue_archive.STOPPED, {"is_running": False}, "停咗")):
             ba = data.BlueArchive(lambda: (state, answer))
             self.assertIn(text, data.blue_archive_view(self.records, ba)["text"])
+        (self.root / "blue_archive.toml").write_text('enabled = true\ndaily_time = "03:00"', encoding="utf-8")
+        self.assertNotIn("03:00", data.blue_archive_view(self.records, ba)["text"])  # nobody would start it
+        self.alive()
+        self.assertEqual(data.blue_archive_view(self.records, ba)["text"], "停咗，03:00 自動開始")
         (self.folder / "blue_archive_stopped").touch()
         self.assertIn("自動開返", data.blue_archive_view(self.records, ba)["text"])
 
@@ -274,6 +280,34 @@ class AskTest(Pages):
         self.assertEqual(self.asked(), [("t", "run", "[]"), ("t", "run", '["mail", "hunt"]'), ("t", "stop", "[]"),
                                         ("blue_archive", "start", "[]")])
         self.assertEqual(self.checked[1], ("", ["mail", "hunt"]))
+
+    def test_programs(self):
+        self.assertEqual(self.keeper.states, {"scheduler": OFF, "blue_archive": OFF})
+        self.assertIn("今日仲未做，開咗 scheduler 就會做", self.web.get("/").text)
+        self.assertIn("啟動緊", self.post("/programs/scheduler/open").text)
+        self.assertEqual(self.records.get_state("program.scheduler")[0], "on")
+        self.keeper.states["scheduler"] = ON
+        self.assertIn("之後唔會自動做任務", self.web.get("/").text)
+        self.assertNotIn("做緊嘅 run 會停", self.web.get("/").text)
+        self.records.start_run("t")
+        self.assertIn("做緊嘅 run 會停", self.web.get("/").text)
+        self.assertIn("閂緊", self.post("/programs/scheduler/close").text)
+        self.assertEqual(self.records.get_state("program.scheduler")[0], "off")
+        self.keeper.states["blue_archive"] = FAILED
+        self.assertIn("blue_archive.log", self.web.get("/blue-archive").text)
+        for path in ("/programs/scheduler/explode", "/programs/notepad/open"):
+            self.assertEqual(self.post(path).status_code, 404)
+
+    def test_no_old_answer_after_the_program_opened(self):
+        self.ba = (blue_archive.CLOSED, {})
+        self.assertIn("程式未開", self.web.get("/blue-archive").text)
+        self.keeper.states["blue_archive"] = ON
+        self.ba = (blue_archive.STOPPED, {"is_running": False})
+        self.assertNotIn("程式未開", self.web.get("/blue-archive").text)
+
+    def test_blue_archive_does_not_need_the_scheduler(self):
+        self.post("/blue-archive/stop")
+        self.assertEqual(self.asked(), [("blue_archive", "stop", "[]")])
 
     def test_refuses_what_cannot_work(self):
         self.alive()

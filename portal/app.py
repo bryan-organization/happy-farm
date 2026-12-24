@@ -8,10 +8,11 @@ from flask.sessions import SecureCookieSessionInterface
 
 from runner.config import load_bot
 from runner.records import Records
-from scheduler.core import BLUE_ARCHIVE, is_due
+from scheduler.core import BLUE_ARCHIVE, SCHEDULER, is_due
 
 from . import data, settings
 from .auth import Gate
+from .programs import Keeper
 
 STATUS = {"ok": "完成", "failed": "失敗", "running": "做緊", "error": "未能完成", "stopped": "中斷", "cancelled": "已停止"}
 
@@ -21,7 +22,8 @@ class Sessions(SecureCookieSessionInterface):
         return request.is_secure  # through Tailscale; on this PC itself it is plain http
 
 
-def create_app(root: Path, folder: Path, config: dict, ba: data.BlueArchive | None = None, check=settings.check) -> Flask:
+def create_app(root: Path, folder: Path, config: dict, keeper: Keeper, ba: data.BlueArchive | None = None,
+               check=settings.check) -> Flask:
     app = Flask(__name__)
     app.secret_key = config["secret_key"]
     app.session_interface = Sessions()
@@ -67,7 +69,9 @@ def create_app(root: Path, folder: Path, config: dict, ba: data.BlueArchive | No
         if "token" not in session:
             session["token"] = secrets.token_hex(16)
         alive = data.scheduler_alive(records()) if session.get("in") else False
-        return {"token": session["token"], "alive": alive, "logged_in": session.get("in"), "STATUS": STATUS}
+        programs = data.programs_view(root, records(), keeper.states) if session.get("in") else {}
+        return {"token": session["token"], "alive": alive, "logged_in": session.get("in"), "STATUS": STATUS,
+                "programs": programs}
 
     @app.template_filter("clock")
     def clock(text):
@@ -124,21 +128,30 @@ def create_app(root: Path, folder: Path, config: dict, ba: data.BlueArchive | No
     @app.get("/")
     def overview():
         bots = [data.bot_view(root, records(), i) for i in data.bot_ids(root)]
-        return render_template("overview.html", bots=bots, ba=data.blue_archive_view(records(), ba),
+        return render_template("overview.html", bots=bots, ba=data.blue_archive_view(records(), ba, keeper.states[BLUE_ARCHIVE]),
                                recent=data.errors(records(), {b["id"]: b["name"] for b in bots}, 3))
 
     @app.get("/blue-archive")
     def blue_archive():
-        return render_template("blue_archive.html", ba=data.blue_archive_view(records(), ba),
+        return render_template("blue_archive.html", ba=data.blue_archive_view(records(), ba, keeper.states[BLUE_ARCHIVE]),
                                link=f"http://{request.host.rsplit(':', 1)[0]}:23467/")
 
     @app.post("/blue-archive/<action>")
     def blue_archive_ask(action):
         if action not in ("start", "stop"):
             abort(404)
-        ask(BLUE_ARCHIVE, action)
+        records().ask(BLUE_ARCHIVE, action)  # with the scheduler off, the keeper does it
+        keeper.wake.set()
         ba.forget()
         return redirect(url_for("blue_archive"), 303)
+
+    @app.post("/programs/<name>/<action>")
+    def program(name, action):
+        if name not in keeper.programs or action not in ("open", "close"):
+            abort(404)
+        keeper.want(records(), name, action == "open")
+        ba.forget()
+        return redirect(url_for("overview" if name == SCHEDULER else "blue_archive"), 303)
 
     @app.get("/bots/<bot_id>")
     def bot(bot_id):

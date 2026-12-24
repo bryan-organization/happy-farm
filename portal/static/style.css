@@ -76,3 +76,6 @@ dialog::backdrop { background: rgb(0 0 0 / .5); }
 .shots a { flex: none; width: min(420px, 85%); text-decoration: none; }
 .shots img { display: block; width: 100%; aspect-ratio: 16 / 9; border-radius: 6px; background: var(--none-bg); }
 pre { padding: 12px; background: var(--card); border: 1px solid var(--line); border-radius: 8px; font: 13px/1.45 Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.program { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.program + .program { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 12px; }
+.program form { flex: none; }

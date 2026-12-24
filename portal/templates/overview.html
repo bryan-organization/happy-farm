@@ -1,9 +1,12 @@
 {% extends "base.html" %}
-{% from "parts.html" import scheduler_off, run_or_stop, error_list %}
+{% from "parts.html" import program, run_or_stop, error_list %}
 {% block body %}
 <h1>總覽</h1>
 <div id="live">
-{{ scheduler_off(alive) }}
+<section class="card">
+{{ program(token, programs.scheduler, 'Scheduler', '到時間自動做任務') }}
+{{ program(token, programs.blue_archive, 'Blue Archive 程式', '佢自己個 portal，開咗唔等於開始做任務') }}
+</section>
 {% for bot in bots %}
 <section class="card">
 <div class="row">

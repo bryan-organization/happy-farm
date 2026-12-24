@@ -1,13 +1,16 @@
 """Decides what to do next. One tick is one decision; __main__ repeats it."""
 import json
 import logging
+import os
 import sqlite3
 import subprocess
 import sys
 import threading
 import time
+import tomllib
 from collections.abc import Callable
 from datetime import datetime, timedelta
+from datetime import time as clock_time
 from pathlib import Path
 
 from runner import blue_archive
@@ -25,7 +28,9 @@ OFF_FOR = timedelta(minutes=5)              # after login or a crash, the superv
 GIVE_BACK_LIMIT = timedelta(hours=1)        # after that, leave the Blue Archive bot as the user has it
 STOP_LIMIT_SECONDS = 120                    # a runner that was asked to stop is ended after that
 FORGET_AFTER = timedelta(minutes=10)        # requests that waited while the scheduler was off for longer
-BLUE_ARCHIVE = "blue_archive"               # target of a request, all others are bot ids
+BLUE_ARCHIVE = "blue_archive"               # targets of a request, all others are bot ids
+SCHEDULER = "scheduler"
+BA_DAY = "blue_archive.day"                 # state: the newest daily time that was dealt with
 STOPPED = 3                                 # exit code of the runner
 
 # Why a bot waits. The portal shows these in the user's language.
@@ -54,8 +59,22 @@ def _once(message: str, every: timedelta = timedelta(hours=1)) -> None:
         log.warning(message)
 
 
+def blue_archive_time(root: Path = ROOT) -> clock_time | None:
+    """When to start that bot each day, or None. Also read again on every tick."""
+    try:
+        settings = tomllib.loads((root / "blue_archive.toml").read_text(encoding="utf-8"))
+        return clock_time.fromisoformat(settings["daily_time"]) if settings["enabled"] else None
+    except (OSError, KeyError, ValueError, TypeError) as error:
+        _once(f"blue_archive.toml: settings problem, that bot is not started: {type(error).__name__}: {error}")
+        return None
+
+
 def last_due(bot: Bot, now: datetime) -> datetime:
-    today = datetime.combine(now.date(), bot.daily_time)
+    return last_time(bot.daily_time, now)
+
+
+def last_time(daily_time: clock_time, now: datetime) -> datetime:
+    today = datetime.combine(now.date(), daily_time)
     return today if today <= now else today - timedelta(days=1)
 
 
@@ -94,8 +113,10 @@ def run_in_process(bot: Bot, tasks: list[str], stop_asked: Callable[[], bool]) -
 
 
 class Scheduler:
-    def __init__(self, records: Records, bots=load_bots, run=run_in_process, ba=blue_archive, close_ba_game=None):
-        self.records, self.bots, self.run, self.ba = records, bots, run, ba
+    def __init__(self, records: Records, bots=load_bots, run=run_in_process, ba=blue_archive, close_ba_game=None,
+                 ba_time=blue_archive_time):
+        self.records, self.bots, self.run, self.ba, self.ba_time = records, bots, run, ba, ba_time
+        self.ba_not_before = datetime.min
         self.close_ba_game = close_ba_game or (lambda: MuMu(ba.EMULATOR).stop_package(ba.PACKAGE))
         self.not_before: dict[str, datetime] = {}
         self.off_since: datetime | None = None
@@ -115,7 +136,10 @@ class Scheduler:
             self.records.close_dead_runs(bot.id)  # for example, the PC restarted in the middle of a run
         self.do_stops(bots)
         self.do_blue_archive()
+        self.start_blue_archive_daily()
         for bot in bots:
+            if self.quit_asked():
+                break
             self.do_stops([bot])  # may have been asked during the run of the bot before
             request = self.request_for(bot)
             if request is None and not (self.not_before.get(bot.id, now) <= now and is_due(bot, self.records, now)):
@@ -149,6 +173,10 @@ class Scheduler:
     def requests(self, target: str, *actions: str) -> list:
         return [r for r in self.records.waiting_requests() if r["target"] == target and r["action"] in actions]
 
+    def quit_asked(self) -> bool:
+        """The portal closes the scheduler this way, so that it can stop a run and give the emulator back first."""
+        return bool(self.requests(SCHEDULER, "stop"))
+
     def request_for(self, bot: Bot):
         """The run the user asked for. Asking twice gives one run."""
         waiting = self.requests(bot.id, "run")
@@ -157,7 +185,7 @@ class Scheduler:
         return waiting[-1] if waiting else None
 
     def refuse_unknown(self, bots: list[Bot]) -> None:
-        known = {BLUE_ARCHIVE, *(b.id for b in bots)}
+        known = {BLUE_ARCHIVE, SCHEDULER, *(b.id for b in bots)}
         for request in self.records.waiting_requests():
             if request["target"] not in known:
                 self.records.end_request(request["id"], "refused", "no such bot, or its settings have a problem")
@@ -190,6 +218,8 @@ class Scheduler:
             log.info("The user asked to stop the Blue Archive bot")
             self.borrowed.unlink(missing_ok=True)  # it stays off
             self.holding = False
+            if daily_time := self.ba_time():
+                self.records.set_state(BA_DAY, last_time(daily_time, datetime.now()).isoformat())
             done = self.ba.is_off() or self.ba.stop()
             message = "" if done else "the Blue Archive bot does not stop"
         elif emulator_in_use(self.records.folder, self.ba.EMULATOR):
@@ -204,6 +234,35 @@ class Scheduler:
                 self.holding, self.off_since = False, None
         self.records.end_request(request["id"], "done" if done else "refused", message)
 
+    def start_blue_archive_daily(self) -> None:
+        """Once for each daily time. If the user stops that bot after that, it stays off until the next one."""
+        daily_time, now = self.ba_time(), datetime.now()
+        if daily_time is None or self.quit_asked():
+            return
+        due = last_time(daily_time, now).isoformat()
+        day, _ = self.records.get_state(BA_DAY)
+        if not day:
+            self.records.set_state(BA_DAY, due)  # new here: begin with the next one, not at once
+            return
+        if due <= day or now < self.ba_not_before or emulator_in_use(self.records.folder, self.ba.EMULATOR):
+            return
+        state, answer = self.ba.details()
+        if state == self.ba.CLOSED:
+            _once("Blue Archive: its daily time has come, asking the portal to open its program")
+            self.records.set_state(f"program.{BLUE_ARCHIVE}", "on")  # see portal/programs.py
+            return
+        if state == self.ba.STOPPED:
+            log.info("Blue Archive: starting its bot for today")
+            if not self.ba.start():
+                log.error("The Blue Archive bot does not start, trying again in 5 minutes")
+                self.ba_not_before = now + timedelta(minutes=5)
+                return
+        elif not answer:
+            return  # it does not answer now
+        self.borrowed.unlink(missing_ok=True)
+        self.holding, self.off_since = False, None
+        self.records.set_state(BA_DAY, due)
+
     def start(self, bot: Bot, request=None) -> None:
         tasks = json.loads(request["tasks"]) if request else []
         if tasks:  # in the order of the settings, and with the game opened and closed
@@ -215,7 +274,7 @@ class Scheduler:
 
         def stop_asked() -> bool:
             nonlocal stopped
-            if not stopped and self.requests(bot.id, "stop"):
+            if not stopped and (self.requests(bot.id, "stop") or self.quit_asked()):
                 stopped = True
             if stopped:
                 self.do_stops([bot])
@@ -265,7 +324,10 @@ class Scheduler:
         return ""
 
     def give_back(self) -> None:
-        if not self.borrowed.exists() or emulator_in_use(self.records.folder, self.ba.EMULATOR):
+        if not self.borrowed.exists():
+            self.holding = False  # the user closed that bot in the portal, so it stays off
+            return
+        if emulator_in_use(self.records.folder, self.ba.EMULATOR):
             return
         state = self.ba.state()
         if state in (self.ba.IDLE, self.ba.BUSY) or (state == self.ba.STOPPED and self.ba.start()):
@@ -294,32 +356,52 @@ class Scheduler:
         return new
 
     def forever(self, seconds: int = 30) -> None:
+        """Until the portal asks it to end."""
         self.forget_old_requests()
-        threading.Thread(target=beat, args=(self.records.folder,), daemon=True).start()
+        self.end_quit_requests()  # those were for an earlier scheduler
+        over = threading.Event()
+        heart = threading.Thread(target=beat, args=(self.records.folder, over), daemon=True)
+        heart.start()
         next_tick = 0.0
-        while True:
-            try:
-                if self.news() or time.monotonic() >= next_tick:
-                    next_tick = time.monotonic() + seconds
-                    self.tick()
-            except Exception:
-                log.exception("Unexpected problem, going on")
-            time.sleep(1)
+        try:
+            while True:
+                try:
+                    if self.news() or time.monotonic() >= next_tick:
+                        next_tick = time.monotonic() + seconds
+                        self.tick()
+                    if self.quit_asked():
+                        self.end_quit_requests()
+                        return
+                except Exception:
+                    log.exception("Unexpected problem, going on")
+                time.sleep(1)
+        finally:
+            over.set()
+            heart.join(10)
+            self.records.set_state("alive", "")
+
+    def end_quit_requests(self) -> None:
+        for request in self.requests(SCHEDULER, "stop"):
+            self.records.end_request(request["id"], "done")
 
 
-def beat(folder: Path) -> None:
-    """Shows the portal that the scheduler is on, also during a run."""
+def beat(folder: Path, over: threading.Event) -> None:
+    """Shows the portal that the scheduler is on, also during a run. The value is its process id, or nothing when it is off."""
     records = Records(folder)  # SQLite wants a connection for each thread
     while True:
         try:
-            records.set_state("alive", "")
+            records.set_state("alive", str(os.getpid()))
         except sqlite3.OperationalError:
             pass  # the database was locked, next time
-        time.sleep(5)
+        if over.wait(5):
+            records.db.close()
+            return
 
 
 def status(records: Records, now: datetime) -> list[str]:
-    lines = [f"Blue Archive bot: {blue_archive.state()}"]
+    daily_time = blue_archive_time()
+    lines = [f"Blue Archive bot: {blue_archive.state()}, "
+             + (f"starts every day at {daily_time:%H:%M}" if daily_time else "not started by the scheduler")]
     for bot in load_bots():
         run, _ = records.last_run(bot.id, full_only=True)
         last = f"last full run {run['started']} {run['status']} {run['message']}".rstrip() if run else "never ran"

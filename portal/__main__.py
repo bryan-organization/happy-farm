@@ -2,6 +2,7 @@
 python -m portal --set-password   choose the password (needed once)"""
 import argparse
 import getpass
+import logging
 import sys
 
 from runner.config import ROOT
@@ -9,6 +10,7 @@ from runner.farm import Busy, Lock
 
 from . import auth
 from .app import create_app
+from .programs import Keeper
 
 FOLDER = ROOT / "records"
 
@@ -43,11 +45,14 @@ def main() -> int:
         print(error, file=sys.stderr)
         return 2
     import waitress
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", stream=sys.stdout)
+    keeper = Keeper(ROOT, FOLDER)
+    keeper.start()
     print(f"Portal: http://127.0.0.1:{args.port}", flush=True)
     try:
         # Only this PC can connect. Tailscale's "serve" passes on what comes from the user's own devices,
         # and tells in x-forwarded-proto that it was https.
-        waitress.serve(create_app(ROOT, FOLDER, settings), host="127.0.0.1", port=args.port, threads=8,
+        waitress.serve(create_app(ROOT, FOLDER, settings, keeper), host="127.0.0.1", port=args.port, threads=8,
                        trusted_proxy="127.0.0.1", trusted_proxy_headers={"x-forwarded-proto"})
     except OSError as error:
         print(f"Cannot use port {args.port}: {error}", file=sys.stderr)

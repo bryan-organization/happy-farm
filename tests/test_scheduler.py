@@ -27,10 +27,13 @@ class FakeBA:
     EMULATOR = 0
 
     def __init__(self, state):
-        self.now, self.calls, self.obeys = state, [], True
+        self.now, self.calls, self.obeys, self.answers = state, [], True, True
 
     def state(self):
         return self.now
+
+    def details(self):
+        return self.now, {} if self.now == self.CLOSED or not self.answers else {"is_running": True}
 
     def is_off(self):
         return self.now in (self.CLOSED, self.STOPPED)
@@ -58,6 +61,7 @@ class SchedulerTest(unittest.TestCase):
         self.bot = SimpleNamespace(id="t", name="Test", emulator_index=0, daily_time=time(0, 0))
         self.ran, self.results, self.asked = [], [], []
         self.during = lambda stop_asked: None
+        self.ba_time = None
 
     def scheduler(self, ba):
         def run(bot, tasks, stop_asked):
@@ -72,7 +76,8 @@ class SchedulerTest(unittest.TestCase):
                 return -1
             self.records.end_run(run_id, status)
             return {"ok": 0, "failed": 1, "error": 2, "cancelled": 3}[status]
-        made = core.Scheduler(self.records, lambda: [self.bot], run, ba, lambda: ba.calls.append("close game"))
+        made = core.Scheduler(self.records, lambda: [self.bot], run, ba, lambda: ba.calls.append("close game"),
+                              lambda: self.ba_time)
         made.off_since = datetime.now() - core.OFF_FOR  # it has been off for long enough
         return made
 
@@ -313,6 +318,105 @@ class SchedulerTest(unittest.TestCase):
         self.scheduler(FakeBA(FakeBA.CLOSED)).tick()
         self.assertEqual(self.statuses("request"), ["refused"])
 
+    def daily(self, ba, days_ago=1):
+        """A scheduler that dealt with Blue Archive's daily time so many days ago."""
+        self.bot.daily_time, self.ba_time = None, time(0, 0)
+        midnight = datetime.combine(datetime.now().date(), time(0, 0))
+        self.records.set_state(core.BA_DAY, (midnight - timedelta(days=days_ago)).isoformat())
+        return self.scheduler(ba)
+
+    def test_blue_archive_starts_once_a_day(self):
+        ba = FakeBA(FakeBA.STOPPED)
+        scheduler = self.daily(ba)
+        scheduler.tick()
+        self.assertEqual(ba.calls, ["start"])
+        ba.now = ba.STOPPED  # the user stopped it in its own portal
+        scheduler.tick()
+        self.assertEqual(ba.calls, ["start"])
+
+    def test_new_scheduler_does_not_start_blue_archive_at_once(self):
+        ba = FakeBA(FakeBA.STOPPED)
+        scheduler = self.daily(ba)
+        self.records.db.execute("delete from state")
+        scheduler.tick()
+        scheduler.tick()
+        self.assertEqual(ba.calls, [])
+        self.assertTrue(self.records.get_state(core.BA_DAY)[0])
+
+    def test_blue_archive_not_before_its_time_or_without_one(self):
+        ba = FakeBA(FakeBA.STOPPED)
+        self.daily(ba, days_ago=0).tick()
+        scheduler = self.daily(ba)
+        self.ba_time = None
+        scheduler.tick()
+        self.assertEqual(ba.calls, [])
+
+    def test_blue_archive_that_is_on_needs_nothing(self):
+        ba = FakeBA(FakeBA.BUSY)
+        ba.answers = False
+        scheduler = self.daily(ba)
+        before = self.records.get_state(core.BA_DAY)[0]
+        scheduler.tick()
+        self.assertEqual(self.records.get_state(core.BA_DAY)[0], before)  # it may be off, look again
+        ba.answers = True
+        scheduler.tick()
+        self.assertGreater(self.records.get_state(core.BA_DAY)[0], before)
+        self.assertEqual(ba.calls, [])
+
+    def test_blue_archive_program_is_opened_for_the_day(self):
+        ba = FakeBA(FakeBA.CLOSED)
+        scheduler = self.daily(ba)
+        scheduler.tick()
+        self.assertEqual((ba.calls, self.records.get_state("program.blue_archive")[0]), ([], "on"))
+        ba.now = ba.STOPPED
+        scheduler.tick()
+        self.assertEqual(ba.calls, ["start"])
+
+    def test_blue_archive_that_does_not_start_is_tried_later(self):
+        ba = FakeBA(FakeBA.STOPPED)
+        ba.obeys = False
+        scheduler = self.daily(ba)
+        scheduler.tick()
+        scheduler.tick()
+        self.assertEqual(ba.calls, ["start"])
+        scheduler.ba_not_before, ba.obeys = datetime.min, True
+        scheduler.tick()
+        self.assertEqual((ba.calls, ba.now), (["start", "start"], ba.BUSY))
+
+    def test_blue_archive_waits_for_a_manual_runner(self):
+        ba = FakeBA(FakeBA.STOPPED)
+        scheduler = self.daily(ba)
+        lock = emulator_lock(self.folder, 0)
+        scheduler.tick()
+        lock.release()
+        self.assertEqual(ba.calls, [])
+        scheduler.tick()
+        self.assertEqual(ba.calls, ["start"])
+
+    def test_blue_archive_stopped_by_the_user_waits_for_the_next_day(self):
+        ba = FakeBA(FakeBA.STOPPED)
+        scheduler = self.daily(ba)
+        self.records.ask(core.BLUE_ARCHIVE, "stop")
+        scheduler.tick()
+        self.assertEqual(ba.calls, [])
+
+    def test_both_missed_blue_archive_first(self):
+        ba = FakeBA(FakeBA.STOPPED)
+        scheduler = self.daily(ba)
+        self.bot.daily_time = time(0, 0)
+        scheduler.tick()
+        self.assertEqual((ba.calls, self.ran), (["start"], []))
+        ba.now = ba.IDLE
+        scheduler.tick()
+        self.assertEqual((ba.calls, self.ran), (["start", "stop", "close game", "start"], ["t"]))
+
+    def test_blue_archive_settings(self):
+        self.assertEqual(core.blue_archive_time(), time(3, 0))
+        file = self.folder / "blue_archive.toml"
+        for text in ("", "enabled = true", 'enabled = true\ndaily_time = "25:00"', 'enabled = false\ndaily_time = "03:00"'):
+            file.write_text(text, encoding="utf-8")
+            self.assertIsNone(core.blue_archive_time(self.folder))
+
     def test_unknown_bot_is_refused(self):
         self.records.ask("nobody", "run")
         self.scheduler(FakeBA(FakeBA.CLOSED)).tick()
@@ -335,6 +439,38 @@ class SchedulerTest(unittest.TestCase):
         self.assertFalse(scheduler.news())
         self.records.ask("t", "run")
         self.assertEqual((scheduler.news(), scheduler.news()), (True, False))
+
+    def test_closing_the_scheduler_stops_the_run_and_gives_the_emulator_back(self):
+        other = SimpleNamespace(**{**vars(self.bot), "id": "u"})
+        ba = FakeBA(FakeBA.IDLE)
+        scheduler = self.scheduler(ba)
+        scheduler.bots = lambda: [self.bot, other]
+
+        def during(stop_asked):
+            self.assertFalse(stop_asked())
+            self.records.ask(core.SCHEDULER, "stop")
+            self.assertTrue(stop_asked())
+            self.assertTrue(self.records.db.execute("select stop_asked from run order by id desc").fetchone()[0])
+        self.during, self.results = during, ["cancelled"]
+        with mock.patch.object(core.time, "sleep"):
+            scheduler.forever()  # ends by itself
+        self.assertEqual((self.ran, ba.calls), (["t"], ["stop", "close game", "start"]))
+        self.assertEqual((self.statuses("run"), self.statuses("request")), (["cancelled"], ["done"]))
+        self.assertEqual(self.records.get_state("alive")[0], "")
+
+    def test_old_request_to_close_does_not_end_a_new_scheduler(self):
+        self.records.ask(core.SCHEDULER, "stop")
+        scheduler = self.scheduler(FakeBA(FakeBA.CLOSED))
+        with mock.patch.object(core.time, "sleep", side_effect=KeyboardInterrupt):
+            self.assertRaises(KeyboardInterrupt, scheduler.forever)
+        self.assertEqual(self.ran, ["t"])
+
+    def test_blue_archive_closed_during_a_run_stays_off(self):
+        ba = FakeBA(FakeBA.IDLE)
+        scheduler = self.scheduler(ba)
+        self.during = lambda stop_asked: scheduler.borrowed.unlink()  # as portal/programs.py does
+        scheduler.tick()
+        self.assertEqual((ba.calls, scheduler.holding), (["stop", "close game"], False))
 
     def test_runner_that_does_not_listen_is_ended(self):
         real, made = core.subprocess.Popen, []

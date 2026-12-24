@@ -1,0 +1,3 @@
+# When the scheduler starts the Blue Archive bot. What it then does, and when, is set in its own portal (port 23467).
+enabled = true
+daily_time = "03:00"        # this PC's time, the game's daily reset (04:00 in Japan)

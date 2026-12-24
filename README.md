@@ -54,9 +54,13 @@ python -m venv .venv
   the runs, and starts it again. It never stops it in the middle of a task, so while Blue Archive is stuck or waits for
   maintenance, the others wait too. A Blue Archive bot that you stopped yourself stays stopped;
   the scheduler only makes sure for 5 minutes that it is not just starting.
+- **Blue Archive every day**: at `daily_time` in `blue_archive.toml` the scheduler starts that bot if it is off, and has the
+  portal open its program if that is closed. The bot then does its own tasks at their own times and stays on. If you stop
+  it, it stays off until the next daily time. If the PC was off at that time, it starts as soon as it can.
 - **Requests of the portal**: in the tables `request` and `state` of `records/runs.db`. Only the scheduler carries them out, so
-  two bots never use the emulator at once. A run that was stopped or taken back there does not start again before the next
-  daily time. After the scheduler was off for more than 10 minutes, requests from before are not done any more.
+  two bots never use the emulator at once. (While it is closed, the portal starts and stops Blue Archive.) A run that was
+  stopped or taken back there does not start again before the next daily time. After the scheduler was off for more than
+  10 minutes, requests from before are not done any more.
 - **Log**: `records/scheduler.log`.
 
 ### Portal
@@ -66,7 +70,12 @@ python -m venv .venv
 .venv/Scripts/python -m portal                  # http://127.0.0.1:23400, keep it running, Ctrl+C stops it
 ```
 
-- **Needs the scheduler** for "run now" and "stop". Without it the buttons are off, and everything else still works.
+- **Opens and closes the programs**: the scheduler, and Blue Archive's own program (`gui.py`, without `--run`, so its bot does
+  nothing until you start it). Both start closed. What you opened is opened again after a crash or a restart of the PC, but
+  the Blue Archive bot itself then waits for you or for its next daily time. After 5 short lives in a row the portal stops trying.
+  Closing the scheduler first stops a run and gives the emulator back. Programs that you opened by hand are recognised.
+  What they print is in `records/programs/`. The portal itself is opened by the supervisor in `my-tiny-scripts`.
+- **Needs the scheduler** for "run now" and "stop" of a bot. Without it those buttons are off, and everything else still works.
 - **Today** begins at the bot's daily time, as for the scheduler.
 - **Only some tasks**: opens and closes the game around them, and does not count as the daily run.
 - **Settings**: changes only the values in `bots/<name>.toml`, comments stay. The runner's check comes first, and nothing is
@@ -74,7 +83,8 @@ python -m venv .venv
   changed in the file.
 - **Errors**: failed tasks with their report and screenshots, and runs that could not finish with their part of the log.
   The button copies all of it for an AI agent.
-- **Blue Archive**: shows what it does now and next, and starts or stops its bot through the scheduler. Its API does not
+- **Blue Archive**: shows what it does now and next, and starts or stops its bot. The scheduler does that, or the
+  portal itself while the scheduler is closed. Its API does not
   tell whether a task worked, so history, errors and settings are in its own portal. A bot that you start in its own
   portal goes around the scheduler; the runner notices it before its next task and stops.
 - **Access**: it only listens on this PC (127.0.0.1), and every page needs the password. Wrong passwords make it wait

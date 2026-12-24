@@ -1,7 +1,7 @@
 {% macro badge(status, STATUS) %}<span class="badge {{ status or 'none' }}">{{ STATUS.get(status, '未做') }}</span>{% endmacro %}
 
 {% macro scheduler_off(alive) %}{% if not alive %}
-<p class="notice bad">Scheduler 冇開：唔會自動做任務，「即刻做」同「停止」亦用唔到。</p>
+<p class="notice bad">Scheduler 未開：唔會自動做任務，「即刻做」同「停止」亦用唔到。喺總覽可以開。</p>
 {% endif %}{% endmacro %}
 
 {% macro post(token, action, label, kind='', confirm='', off=false) -%}
@@ -9,6 +9,15 @@
 <input type="hidden" name="token" value="{{ token }}">
 <button class="{{ kind }}"{% if off %} disabled{% endif %}>{{ label }}</button></form>
 {%- endmacro %}
+
+{% macro program(token, p, title, about) %}
+<div class="program">
+<div><strong>{{ title }}</strong> <span class="state {{ p.state }}">{{ p.text }}</span><small class="block">{{ about }}</small>
+{% if p.output %}<small class="block bad-text">原因喺 {{ p.output }}</small>{% endif %}</div>
+{{ post(token, url_for('program', name=p.name, action=p.action), '開' if p.action == 'open' else '閂',
+        'main' if p.action == 'open' else '', p.confirm, p.closing) }}
+</div>
+{% endmacro %}
 
 {% macro run_or_stop(token, bot, alive) %}
 {% if bot.state in ('running', 'waiting') %}

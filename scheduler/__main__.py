@@ -39,6 +39,7 @@ def main() -> int:
         logging.info(line)
     try:
         Scheduler(records).forever()  # also does what the portal asks for
+        logging.info("Scheduler closed from the portal")
     except KeyboardInterrupt:
         logging.info("Scheduler stopped by the user")
     finally:
