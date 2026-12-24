@@ -1,12 +1,14 @@
 """
 Bot HTTP Service - Singleton service for communicating with game bot APIs
-Handles HTTP requests to bot endpoints on localhost
+Handles HTTP requests to bot endpoints on BOT_API_HOST (see constants.py)
 """
 
 import requests
 import logging
 from typing import Dict, Optional, Any
 from threading import Lock
+
+from constants import BOT_API_HOST
 
 
 class BotHttpService:
@@ -37,8 +39,7 @@ class BotHttpService:
     
     def _build_url(self, port: int, endpoint: str) -> str:
         """Build full URL for bot API endpoint"""
-        # return f"http://localhost:{port}{endpoint}"
-        return f"http://192.168.0.247:{port}{endpoint}"
+        return f"http://{BOT_API_HOST}:{port}{endpoint}"
     
     def _make_request(self, method: str, port: int, endpoint: str, 
                      params: Optional[Dict] = None, 

@@ -9,6 +9,8 @@ import os
 import time
 from typing import TYPE_CHECKING
 
+from constants import BOT_API_HOST
+
 if TYPE_CHECKING:
     from type.type import BotConfig
 
@@ -34,7 +36,7 @@ def checkBotApiEnabled(config: 'BotConfig') -> bool:
     # Make a simple API call to check if bot is reachable
     try:
         port = config['port']
-        url = f"http://localhost:{port}/api/bot/status"
+        url = f"http://{BOT_API_HOST}:{port}/api/bot/status"
         
         logger.debug(f"Checking bot API at {url}")
         response = requests.get(url, timeout=5)

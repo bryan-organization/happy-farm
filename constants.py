@@ -3,6 +3,15 @@ Happy Farm - Configuration Constants
 All configuration values for the Happy Farm bot orchestration system
 """
 
+import os
+
+from dotenv import load_dotenv
+
+load_dotenv()
+
+# Bot API Configuration
+BOT_API_HOST = os.getenv("BOT_API_HOST") or "localhost"  # Host where the bot APIs run
+
 # Monitoring Configuration
 MONITORING_INTERVAL_SECONDS = 60  # How often to check bot status (in seconds)
 

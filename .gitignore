@@ -199,3 +199,6 @@ cython_debug/
 .env
 # results of the runner
 records/
+
+# Local database (created on startup)
+happy_farm.db
