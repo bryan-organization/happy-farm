@@ -12,6 +12,9 @@ from types import SimpleNamespace
 from unittest import mock
 
 import numpy as np
+from maa.controller import CustomController
+from maa.tasker import Tasker
+from PIL import Image, ImageDraw, ImageFont
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 os.environ["BLUE_ARCHIVE_URL"] = "http://127.0.0.1:1"  # never the real bot
@@ -19,8 +22,8 @@ from runner import ba_check, blue_archive, check  # noqa: E402
 from runner.config import ConfigError, load_bot  # noqa: E402
 from runner import farm as farm_module  # noqa: E402
 from runner.farm import Busy, Farm, Lock, emulator_in_use  # noqa: E402
-from runner.records import Records  # noqa: E402
-from runner.session import Outcome, Session, Step, Stopped  # noqa: E402
+from runner.records import Records, report  # noqa: E402
+from runner.session import Outcome, Session, Step, Stopped, _Watcher, load_resource, steps_from  # noqa: E402
 
 logging.disable(logging.CRITICAL)
 
@@ -215,6 +218,114 @@ class BlueArchiveCheckTest(Base):
         self.assertLess(time.monotonic() - begun, 10)
 
 
+OCR_MODEL = Path(__file__).resolve().parents[2] / "brown-dust-2-bot" / "assets" / "resource" / "model" / "ocr"
+
+
+def number(text, **fields):
+    return {"recognition": "OCR", "roi": [0, 0, 400, 120], "expected": text, "timeout": 300, "post_delay": 0, **fields}
+
+
+PIPELINE = {
+    "Start": {"next": ["Before", "[JumpBack]Popup"]},
+    "Popup": number("111", action="Click"),
+    "Before": number("^[2-9]", next=["Press"]),
+    "Press": number("^[2-9]", action="Click", next=["After"]),
+    "After": number("^[2-9]", next=["GoHome"]),
+    "GoHome": {"next": ["Home"]},
+    "Home": number("555", action="DoNothing"),
+    "Lost": number("^[2-9]", next=["Never"]),
+    "Never": number("999"),
+    "Recovers": number("^[2-9]", next=["Never"], on_error=["Home"]),
+    "Broken": {"next": ["CannotOpen"]},
+    "CannotOpen": number("^[2-9]", action="StartApp", package="p", next=["Home"])}
+
+
+class Pictures(CustomController):
+    """Shows one number after the other, the next one after each click. Apps cannot be opened."""
+    def __init__(self, *numbers):
+        self.pictures = []
+        for text in numbers:
+            image = Image.new("RGB", (1280, 720), "white")
+            ImageDraw.Draw(image).text((40, 30), text, fill="black", font=ImageFont.load_default(48))
+            self.pictures.append(np.array(image))
+        super().__init__()
+
+    def screencap(self):
+        return self.pictures[0]
+
+    def click(self, x, y):
+        self.pictures = self.pictures[1:] or self.pictures
+        return True
+
+    def get_features(self):
+        return 0
+
+    def request_uuid(self):
+        return "pictures"
+
+    def start_app(self, intent):
+        return False
+
+    def connect(self, *_):
+        return True
+
+    stop_app = swipe = touch_down = touch_move = touch_up = click_key = input_text = key_down = key_up = scroll = connect
+
+
+@unittest.skipUnless(OCR_MODEL.is_dir(), "needs the text model of brown-dust-2-bot")
+class StepsTest(Base):
+    """With the real MaaFramework, on pictures: its events name another step than the one they are about."""
+
+    def go(self, entry, *numbers):
+        (self.root / "bot" / "assets" / "resource" / "pipeline" / "a.json").write_text(json.dumps(PIPELINE), encoding="utf-8")
+        session = Session.__new__(Session)
+        session.resource = load_resource(self.load(), self.root / "maa")
+        self.assertTrue(session.resource.post_ocr_model(OCR_MODEL).wait().succeeded)
+        session.controller, session.tasker, session.watcher = Pictures(*numbers), Tasker(), _Watcher()
+        session.tasker.add_context_sink(session.watcher)
+        session.home_steps, session.should_stop = steps_from(session.resource, "GoHome"), lambda: False
+        session.connect()
+        task = self.load().task("mail")
+        task.entry = entry
+        return task, session.run(task)
+
+    def steps(self, outcome):
+        return [(s.node, s.ok, s.text) for s in outcome.steps]
+
+    def test_each_step_has_its_own_name_and_text(self):
+        task, outcome = self.go("Start", "111", "3,456", "555")
+        self.assertEqual(self.steps(outcome), [
+            ("Start", True, ""), ("Popup", True, "111"), ("Before", True, "3,456"), ("Press", True, "3,456"),
+            ("After", True, "555"), ("GoHome", True, ""), ("Home", True, "555")])
+        self.assertEqual((outcome.ok, outcome.last_node, outcome.waiting_for), (True, "Home", []))
+        for rule, state, evidence in (({"less": ["Before", "After"]}, "done", "3,456 → 555"), ({"seen": ["Home"]}, "done", "見到 555"),
+                                      ({"less": ["After", "Before"]}, "unknown", "555 → 3,456"), ({"seen": ["Never"]}, "unknown", None)):
+            found = check._look_back(rule, outcome)
+            self.assertEqual((found.state, found.evidence), (state, evidence or "任務入面見唔到結果"))
+
+    def test_nothing_appeared(self):
+        task, outcome = self.go("Lost", "222")
+        self.assertEqual(self.steps(outcome), [("Lost", True, "222"), ("Lost", False, "")])
+        self.assertEqual((outcome.last_node, outcome.waiting_for), ("Lost", ["Never"]))
+        self.assertIn("after step Lost, none of", outcome.reason)
+        text = report(self.load(), task, 1, outcome, [], [])
+        for part in ("ok      Lost  read: 222", "FAILED  Lost  (nothing expected appeared after it)", "`Never` in"):
+            self.assertIn(part, text)
+        self.assertEqual(check._look_back({"seen": ["Never"]}, outcome).state, "unknown")
+
+    def test_goes_on_after_nothing_appeared(self):
+        _, outcome = self.go("Recovers", "555")
+        self.assertEqual(self.steps(outcome), [("Recovers", True, "555"), ("Recovers", False, ""), ("Home", True, "555")])
+        self.assertTrue(outcome.ok)
+
+    def test_step_that_was_found_but_could_not_act(self):
+        task, outcome = self.go("Broken", "222")
+        self.assertEqual(self.steps(outcome), [("Broken", True, ""), ("CannotOpen", False, "222")])
+        self.assertEqual((outcome.last_node, outcome.reason), ("CannotOpen", "step CannotOpen was found, but its action failed"))
+        self.assertIn("`CannotOpen` in", report(self.load(), task, 1, outcome, [], []))
+        self.assertEqual(check._look_back({"seen": ["CannotOpen"]}, outcome).state, "unknown")
+
+
 class FarmTest(Base):
     def setUp(self):
         super().setUp()
@@ -343,10 +454,10 @@ class FarmTest(Base):
             return [int(image[0, 0, 0]) for _, image in session.run(self.load().task("mail")).proof]
 
     def test_proof_is_from_before_the_way_home(self):
-        self.assertEqual(self.session("GoHome", "Open", "Claim", "GoHome", "Home"), [2, 3])
+        self.assertEqual(self.session("GoHome", "Open", "Claim", "GoHome", "Home"), [2, 3, 4])  # 4: what Claim left on the screen
         self.assertEqual(self.session("Open", "Claim", "Done"), [1, 2, 3, 99])  # ends on its own page
         self.assertEqual(self.session("GoHome", "Home"), [99])
-        self.assertEqual(self.session(*"abcdef", "Home"), [3, 4, 5, 6])
+        self.assertEqual(self.session(*"abcdef", "GoHome", "Home"), [4, 5, 6, 7])
 
     def test_run_that_died_is_closed_by_the_next_one(self):
         records = Records(self.root / "records")

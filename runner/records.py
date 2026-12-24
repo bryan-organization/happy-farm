@@ -217,6 +217,7 @@ def report(bot: Bot, task: Task, attempt: int, outcome: Outcome, texts: list, im
     involved = list(dict.fromkeys([outcome.last_node, *outcome.waiting_for]))
     nodes = find_nodes(bot, involved)
     steps = [f"{s.seconds:7.1f} s  {'ok    ' if s.ok else 'FAILED'}  {s.node}" + (f"  read: {s.text}" if s.text else "")
+             + ("" if s.found else "  (nothing expected appeared after it)")
              for s in outcome.steps[-40:]]
     override = {n: v for n, v in task.override.items() if n in involved}
     lines = [

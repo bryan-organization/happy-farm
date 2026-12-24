@@ -38,6 +38,7 @@ class Step:
     node: str
     ok: bool
     text: str = ""
+    found: bool = True  # False: none of the steps that can follow this one appeared
 
 
 @dataclass
@@ -72,14 +73,19 @@ class _Watcher(ContextEventSink):
     def on_node_pipeline_node(self, context, noti_type, detail):
         if noti_type == NotificationType.Starting:
             return
-        text = ""
+        # detail.name is the step whose list was searched, node_id is the step that was found there (MaaFw 6).
+        # That one has no name when nothing was found.
+        name = text = ""
         try:
-            best = context.tasker.get_node_detail(detail.node_id).recognition.best_result
-            text = getattr(best, "text", "") or ""
+            node = context.tasker.get_node_detail(detail.node_id)
+            name = node.name
+            text = getattr(node.recognition.best_result, "text", "") or ""
         except Exception:  # only extra information, never worth failing a task for
             pass
-        self.steps.append(Step(time.monotonic() - self.start, detail.name,
-                               noti_type == NotificationType.Succeeded, text))
+        if name:
+            self.last_node, self.waiting_for = name, []
+        self.steps.append(Step(time.monotonic() - self.start, name or detail.name,
+                               bool(name) and noti_type == NotificationType.Succeeded, text, bool(name)))
 
 
 def load_resource(bot: Bot, maa_dir: Path) -> Resource:
@@ -191,7 +197,8 @@ class Session:
         w = self.watcher
         if not ok:
             if not reason:
-                reason = f"after step {w.last_node}, none of the expected screens appeared"
+                reason = (f"step {w.last_node} was found, but its action failed" if w.steps and w.steps[-1].found
+                          else f"after step {w.last_node}, none of the expected screens appeared")
         # A task that ends where it worked, such as on a page with its result, is seen best at the end
         at_home = bool(w.steps) and w.steps[-1].node in self.home_steps
         if not ok or not at_home or not proof:
@@ -220,7 +227,8 @@ class Session:
         try:
             shot = (time.monotonic() - start, self.controller.cached_image.copy())
             screens.append(shot)
-            if done[steps - 1].node not in self.home_steps:
+            # The first step of the way home still sees what the task left on the screen
+            if any(s.node not in self.home_steps for s in done[max(steps - 2, 0):steps]):
                 proof.append(shot)
             self._seen = steps
         except Exception:
