@@ -88,8 +88,9 @@ python -m venv .venv
   tell whether a task worked, so history, errors and settings are in its own portal. A bot that you start in its own
   portal goes around the scheduler; the runner notices it before its next task and stops.
 - **Access**: it only listens on this PC (127.0.0.1), and every page needs the password. Wrong passwords make it wait
-  longer and longer. Do not open its port in the firewall or router. For a phone, use Tailscale on both and
-  `tailscale serve --bg 23400` on this PC: only your own devices can reach it, with https. Not set up yet.
+  longer and longer. Do not open its port in the firewall or router. From elsewhere, use
+  https://happy-farm.methst.com: a Cloudflare Tunnel (`cloudflared` on this PC) brings it here, after the Cloudflare
+  Access login. The same tunnel opens Blue Archive's own portal at https://ba-bot.methst.com. Its settings are in `~/.cloudflared/happy-farm.yml`; `cloudflared` also refuses visitors without that login.
 - The password's hash is in `records/portal.json`. Lost it? Set a new one.
 
 ### Todo

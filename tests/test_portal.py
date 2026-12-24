@@ -95,6 +95,14 @@ class LoginTest(Pages):
         self.post("/logout")
         self.assertEqual(self.web.get("/").status_code, 302)
 
+    def test_blue_archive_link_fits_where_the_visitor_is(self):
+        (self.root / "blue_archive.toml").write_text('outside_address = "https://ba.example.com"\n', encoding="utf-8")
+        self.assertEqual(data.blue_archive_link(self.root, False), "http://127.0.0.1:23467/")
+        self.assertEqual(data.blue_archive_link(self.root, True), "https://ba.example.com")
+        for broken in ("", "outside_address = 5", 'outside_address = "javascript:alert(1)"', "not toml"):
+            (self.root / "blue_archive.toml").write_text(broken, encoding="utf-8")
+            self.assertEqual(data.blue_archive_link(self.root, True), "http://127.0.0.1:23467/")
+
     def test_cookie_is_secure_behind_https(self):
         answer = self.web.get("/login", base_url="https://pc.example.ts.net")
         self.assertIn("Secure", answer.headers["Set-Cookie"])

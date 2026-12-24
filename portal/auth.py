@@ -26,7 +26,7 @@ def load(file: Path) -> dict | None:
 
 
 class Gate:
-    """Checks the password, and makes guessing slow. Behind Tailscale every visitor has the same
+    """Checks the password, and makes guessing slow. Behind the tunnel every visitor has the same
     address, so wrong tries are counted for all together."""
     FREE_TRIES = 5
 

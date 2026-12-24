@@ -19,7 +19,7 @@ STATUS = {"ok": "完成", "failed": "失敗", "running": "做緊", "error": "未
 
 class Sessions(SecureCookieSessionInterface):
     def get_cookie_secure(self, app):
-        return request.is_secure  # through Tailscale; on this PC itself it is plain http
+        return request.is_secure  # through the Cloudflare Tunnel; on this PC itself it is plain http
 
 
 def create_app(root: Path, folder: Path, config: dict, keeper: Keeper, ba: data.BlueArchive | None = None,
@@ -134,7 +134,7 @@ def create_app(root: Path, folder: Path, config: dict, keeper: Keeper, ba: data.
     @app.get("/blue-archive")
     def blue_archive():
         return render_template("blue_archive.html", ba=data.blue_archive_view(records(), ba, keeper.states[BLUE_ARCHIVE]),
-                               link=f"http://{request.host.rsplit(':', 1)[0]}:23467/")
+                               link=data.blue_archive_link(root, request.is_secure))
 
     @app.post("/blue-archive/<action>")
     def blue_archive_ask(action):

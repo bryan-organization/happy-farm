@@ -50,8 +50,8 @@ def main() -> int:
     keeper.start()
     print(f"Portal: http://127.0.0.1:{args.port}", flush=True)
     try:
-        # Only this PC can connect. Tailscale's "serve" passes on what comes from the user's own devices,
-        # and tells in x-forwarded-proto that it was https.
+        # Only this PC can connect. The Cloudflare Tunnel on this PC passes on visitors who logged in to
+        # Cloudflare Access, and tells in x-forwarded-proto that it was https.
         waitress.serve(create_app(ROOT, FOLDER, settings, keeper), host="127.0.0.1", port=args.port, threads=8,
                        trusted_proxy="127.0.0.1", trusted_proxy_headers={"x-forwarded-proto"})
     except OSError as error:

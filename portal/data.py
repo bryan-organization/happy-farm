@@ -3,6 +3,7 @@ import json
 import re
 import threading
 import time
+import tomllib
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -127,6 +128,18 @@ class BlueArchive:
 
     def forget(self) -> None:
         self.time = 0.0
+
+
+def blue_archive_link(root: Path, outside: bool) -> str:
+    """That bot's own portal: on this PC its port, through the tunnel (https) the address in blue_archive.toml."""
+    if outside:
+        try:
+            address = tomllib.loads((root / "blue_archive.toml").read_text(encoding="utf-8")).get("outside_address")
+            if isinstance(address, str) and address.startswith("https://"):
+                return address
+        except (OSError, ValueError):
+            pass  # the scheduler reports a broken file
+    return "http://127.0.0.1:23467/"
 
 
 def blue_archive_view(records: Records, ba: BlueArchive, program: str = "") -> dict:
