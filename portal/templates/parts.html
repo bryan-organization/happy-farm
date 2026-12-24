@@ -1,5 +1,7 @@
 {% macro badge(status, STATUS) %}<span class="badge {{ status or 'none' }}">{{ STATUS.get(status, '未做') }}</span>{% endmacro %}
 
+{% macro task_badge(status, STATUS) %}{% if status == 'ok' %}<span class="badge ok">已驗收</span>{% else %}{{ badge(status, STATUS) }}{% endif %}{% endmacro %}
+
 {% macro scheduler_off(alive) %}{% if not alive %}
 <p class="notice bad">Scheduler 未開：唔會自動做任務，「即刻做」同「停止」亦用唔到。喺總覽可以開。</p>
 {% endif %}{% endmacro %}
@@ -20,8 +22,8 @@
 {% endmacro %}
 
 {% macro today(p, STATUS) %}
-<p>行完 {{ p.ok }} / {{ p.total }}，已驗收 0{% if p.failed %}<span class="bad-text">，失敗：{{ p.failed | join('、') }}</span>{% endif %}</p>
-<progress max="{{ p.total or 1 }}" value="{{ p.ok }}" aria-label="今日進度"></progress>
+<p>行完 {{ p.ok }} / {{ p.total }}，已驗收 {{ p.checked }}{% if p.failed %}<span class="bad-text">，失敗：{{ p.failed | join('、') }}</span>{% endif %}</p>
+<progress class="{{ 'good' if p.checked == p.total else '' }}" max="{{ p.total or 1 }}" value="{{ p.ok }}" aria-label="今日進度"></progress>
 {% endmacro %}
 
 {% macro task_link(t) %}

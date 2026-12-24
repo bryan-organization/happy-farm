@@ -1,10 +1,13 @@
 {% extends "base.html" %}
-{% from "parts.html" import program, badge, today, ba_buttons %}
+{% from "parts.html" import program, task_badge, today, ba_buttons %}
 {% block title %}Blue Archive · Happy Farm{% endblock %}
 {% block body %}
 <p><a href="{{ url_for('overview') }}">← 總覽</a></p>
 <div id="live">
 <div class="row"><h1>Blue Archive</h1><span class="state {{ 'running' if ba.on else 'idle' }}">{{ ba.text }}</span></div>
+<section class="card">
+{{ program(token, programs.blue_archive, 'Blue Archive 程式', '佢自己個 portal，開咗唔等於開始做任務') }}
+</section>
 {% if ba.refused %}<p class="notice bad">{{ ba.refused }}</p>{% endif %}
 <div class="buttons">
 {{ ba_buttons(token, ba) }}
@@ -12,17 +15,14 @@
 </div>
 <h2 class="apart">今日 <small>由 {{ ba.since | clock }} 計起</small></h2>
 {{ today(ba, STATUS) }}
-<p><small>結果嚟自佢嘅 log，所以做完都只係「未驗收」。英文係 log 原文。</small></p>
+<p><small>佢做完一輪之後，Happy Farm 會入遊戲逐頁睇，見到證據先至係「已驗收」。撳證據可以睇返嗰頁。英文係佢 log 原文。</small></p>
 <ul class="list card">
 {% for t in ba.tasks %}
 <li><div><span>{{ t.name }}{% for n in t.notes %}<small class="block {{ 'bad-text' if t.status == 'failed' else 'warn' }}">{{ n }}</small>{% endfor %}
+{% if t.check %}<small class="block">{% if t.check.picture %}<a href="{{ url_for('ba_picture', check_id=t.check.id) }}">{{ t.check.evidence }}</a>{% else %}{{ t.check.evidence }}{% endif %}</small>{% endif %}
 {% if t.next %}<small class="block">下次：{{ t.next[:16] | clock }} 或之後</small>{% endif %}</span>
-<span class="right">{% if t.last %}<small>{{ t.last.started | clock }}{% if t.times > 1 %}（{{ t.times }} 次）{% endif %}</small> {% endif %}{{ badge(t.status, STATUS) }}</span></div></li>
+<span class="right">{% if t.last %}<small>{{ t.last.started | clock }}{% if t.times > 1 %}（{{ t.times }} 次）{% endif %}</small> {% endif %}{{ task_badge(t.status, STATUS) }}</span></div></li>
 {% endfor %}
 </ul>
-<h2 class="apart">程式</h2>
-<section class="card">
-{{ program(token, programs.blue_archive, 'Blue Archive 程式', '佢自己個 portal，開咗唔等於開始做任務') }}
-</section>
 </div>
 {% endblock %}

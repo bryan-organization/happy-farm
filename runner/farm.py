@@ -1,15 +1,17 @@
 """One run: open the emulator, do every enabled task, record the result."""
 import logging
 import msvcrt
+from datetime import datetime
 from pathlib import Path
 
-from . import blue_archive
+from . import blue_archive, check
 from .config import Bot, Task
 from .emulator import EmulatorError, MuMu
 from .records import Records
 from .session import Outcome, Session, SessionError, Stopped
 
 log = logging.getLogger("runner")
+LEFT_REASON = "the game shows that something is left: "
 
 
 class Busy(Exception):
@@ -62,18 +64,23 @@ class Farm:
         row = self.records.start_task(run_id, task.name, number)
         try:
             outcome = self.session.run(task)
+            found = check.check(self.session, task, outcome) if outcome.ok else None
         except Stopped:
             self.records.end_task(row, Outcome(False, Stopped.REASON))
             raise
+        if found and found.state == check.LEFT:  # it says it is done, but the game shows that it is not
+            outcome.ok, outcome.reason = False, LEFT_REASON + found.evidence
+            outcome.screens = found.screens
         folder = proof = ""
         if outcome.ok:
-            proof = self.records.save_proof(self.bot, task, outcome)
+            proof = self.records.save_proof(self.bot, task, outcome, found.screens if found else [])
         else:
             texts = self.session.read_screen(outcome.screens[-1][1]) if outcome.screens else []
             folder = str(self.records.save_error(self.bot, task, number, outcome, texts))
-        self.records.end_task(row, outcome, folder, proof)
+        self.records.end_task(row, outcome, folder, proof, found.state if found else "", found.evidence if found else "")
         if outcome.ok:
-            log.info("%s: ok, %.0f s", task.name, outcome.seconds)
+            log.info("%s: ok, %.0f s, %s", task.name, outcome.seconds,
+                     f"check: {found.state}, {found.evidence}" if found else "no check")
         else:
             log.error("%s: FAILED, %s. Report: %s", task.name, outcome.reason, folder)
         return outcome.ok
@@ -109,6 +116,53 @@ class Farm:
         if any(t.name == end for t in tasks) and not self.attempt(run_id, self.bot.task(end), 1):
             failed.append(end)
         return failed
+
+
+def verify(bot: Bot, tasks: list[Task], records: Records, session, since: datetime) -> dict[str, str]:
+    """Looks in the open game at what was done since then, does no task, and writes it to the row of that task."""
+    found = {}
+    for task in tasks:
+        row = records.newest_try(bot.id, task.name, since)
+        if row is None or "entry" not in task.check:
+            continue  # not done yet, or only the task itself could see it
+        result = check.check(session, task, None)
+        log.info("%s: check: %s, %s", task.name, result.state, result.evidence)
+        found[task.name] = result.state
+        if result.state == check.DONE:
+            proof = records.save_proof(bot, task, Outcome(True), result.screens)
+            records.set_check(row["id"], "ok", "", result, proof or row["proof_dir"], "")
+        elif result.state == check.LEFT:
+            outcome = Outcome(False, LEFT_REASON + result.evidence, screens=result.screens)
+            texts = session.read_screen(result.screens[-1][1]) if result.screens else []
+            report = records.save_error(bot, task, row["attempt"], outcome, texts)
+            records.set_check(row["id"], "failed", outcome.reason, result, "", str(report))
+        elif row["status"] == "ok" and row["checked"] != check.DONE:  # it says nothing, so it takes nothing away
+            proof = records.save_proof(bot, task, Outcome(True), result.screens)
+            records.set_check(row["id"], "ok", "", result, proof or row["proof_dir"], "")
+    return found
+
+
+def verify_bot(bot: Bot, tasks: list[Task], folder: Path, since: datetime) -> dict[str, str]:
+    """Opens the game only for the check, and closes it again. This is no run, so it does not count as one."""
+    lock = emulator_lock(folder, bot.emulator_index)
+    try:
+        check_blue_archive(bot)
+        records = Records(folder)
+        emulator = MuMu(bot.emulator_index)
+        emulator.ensure_ready()
+        for package in bot.stop_packages:
+            emulator.stop_package(package)
+        start = bot.task(bot.start_task)
+        session = Session(bot, [start, *tasks], emulator.adb_path, emulator.serial, folder / "maa")
+        session.connect()
+        try:
+            if not session.run(start).ok:
+                raise SessionError("The game does not start")
+            return verify(bot, tasks, records, session, since)
+        finally:
+            emulator.stop_package(bot.package)
+    finally:
+        lock.release()
 
 
 def run_bot(bot: Bot, tasks: list[Task], folder: Path, full: bool = True) -> list[str]:

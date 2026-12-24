@@ -263,16 +263,37 @@ class ProgressTest(Pages):
         for page in ("/", "/bots/t", f"/runs/{run_id}"):
             self.assertIn('badge unchecked">未驗收', self.web.get(page).text, page)
 
+    def test_what_the_game_shows_wins_over_an_earlier_ok(self):
+        self.run_of(("hunt", True))
+        self.run_of(("hunt", False))
+        self.assertEqual(data.bot_view(self.root, self.records, "t")["failed"], [])
+        self.records.db.execute("update task_run set checked='left' where status='failed'")
+        self.assertEqual(data.bot_view(self.root, self.records, "t")["failed"], ["hunt"])
+
+    def test_what_the_check_saw(self):
+        run_id = self.run_of(("hunt", True), ("mail", True))
+        self.records.db.execute("update task_run set checked='done', evidence='票 0/40' where task='hunt'")
+        self.records.db.execute("update task_run set checked='unknown', evidence='入唔到嗰頁' where task='mail'")
+        page = self.web.get("/").text
+        self.assertIn("行完 2 / 2，已驗收 1", page)
+        self.assertLess(page.index("mail"), page.index("hunt"))  # needs a look, so it comes first
+        for path in ("/", "/bots/t", f"/runs/{run_id}"):
+            self.assertIn('badge ok">已驗收', self.web.get(path).text, path)
+            self.assertIn('badge unchecked">未驗收', self.web.get(path).text, path)
+        self.assertIn("票 0/40", self.web.get("/bots/t").text)
+
     def test_proof_pictures(self):
         self.run_of(("mail", True))
         self.assertEqual(self.web.get("/tasks/1").status_code, 404)  # from before pictures were kept
         folder = self.folder / "proof" / "2026_mail"
         folder.mkdir(parents=True)
         (folder / "1_3s.jpg").write_bytes(b"JPG")
+        (folder / "check.jpg").write_bytes(b"JPG")
         self.records.db.execute("update task_run set proof_dir=?", (str(folder),))
         for page in ("/", "/bots/t", "/runs/1"):
             self.assertIn('href="/tasks/1"', self.web.get(page).text, page)
-        self.assertIn("/tasks/1/1_3s.jpg", self.web.get("/tasks/1").text)
+        page = self.web.get("/tasks/1").text
+        self.assertLess(page.index("/tasks/1/check.jpg"), page.index("/tasks/1/1_3s.jpg"))
         with self.web.get("/tasks/1/1_3s.jpg") as picture:
             self.assertEqual(picture.data, b"JPG")
         self.assertEqual(self.web.get("/tasks/1/..%5c..%5cruns.jpg").status_code, 404)
@@ -335,6 +356,38 @@ class ProgressTest(Pages):
         self.assertEqual(statuses(blue_archive.STOPPED), {"咖啡廳": "late", "郵件": "none"})  # that one is for the next time
         answer["is_running"] = True
         self.assertEqual(statuses(blue_archive.BUSY), {"咖啡廳": "waiting", "郵件": "waiting"})
+
+    def test_blue_archive_checked_in_its_game(self):
+        self.ba_log(*(f"INFO | Scheduler: {what} task `{t}`" if what != "Delay" else f"INFO | Delay task `{t}` to 2099-01-01 03:00:00"
+                      for t in ("Mail", "Shop", "Cafe", "Bounty") for what in ("Start", "Delay", "End")))
+        with open(self.root.parent / data.BA_LOGS / f"{datetime.now():%Y-%m-%d}_aas.txt", "a", encoding="utf-8") as log:
+            log.write(f"{datetime.now():%Y-%m-%d %H:%M:%S}.123 | INFO | Scheduler: Start task `ClearAP`\n")  # cut off
+        picture = self.folder / "ba_checks" / "x" / "Mail.jpg"
+        picture.parent.mkdir(parents=True)
+        picture.write_bytes(b"JPG")
+        soon = datetime.now() + timedelta(minutes=2)
+        for task, state, created in (("Mail", "done", soon), ("Shop", "left", soon), ("Cafe", "unknown", soon), ("ClearAP", "done", soon),
+                                     ("Bounty", "done", datetime.now() - timedelta(hours=1))):  # it ran again after that
+            self.records.add_ba_check(task, state, f"{task} 證據", str(picture))
+            self.records.db.execute("update ba_check set created=? where task=?", (created.isoformat(sep=" ", timespec="seconds"), task))
+        ba = data.BlueArchive(lambda: (blue_archive.STOPPED, {"is_running": False}))
+        view = data.blue_archive_view(self.records, ba)
+        self.assertEqual({t["name"]: t["status"] for t in view["tasks"]},
+                         {"郵件": "ok", "商店": "failed", "咖啡廳": "unchecked", "懸賞通緝": "unchecked", "清體力": "ok"})
+        self.assertEqual((view["ok"], view["checked"], view["failed"]), (4, 2, ["商店"]))
+        self.ba = (blue_archive.STOPPED, {"is_running": False})
+        page = self.web.get("/blue-archive").text
+        for text in ("Mail 證據", "遊戲入面仲有嘢未做", "/blue-archive/checks/1.jpg"):
+            self.assertIn(text, page)
+        self.assertNotIn("Bounty 證據", page)
+        self.assertEqual(self.web.get("/blue-archive/checks/1.jpg").data, b"JPG")
+        self.records.add_ba_check("Mail", "done", "", str(self.root / "secret.jpg"))
+        (self.root / "secret.jpg").write_bytes(b"NO")
+        for number in (6, 99):
+            self.assertEqual(self.web.get(f"/blue-archive/checks/{number}.jpg").status_code, 404)
+        self.records.set_state("blue_archive.checking", "yes")
+        self.records.set_state("alive", "1")
+        self.assertIn("驗收", data.blue_archive_view(self.records, ba)["text"])
 
     def test_blue_archive_that_ended_during_a_task(self):
         self.ba_log("INFO | Scheduler: Start task `Shop`", "CRITICAL | Request human takeover")

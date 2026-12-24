@@ -22,19 +22,25 @@ create table if not exists task_run (
     id integer primary key, run_id integer not null references run(id), task text not null,
     attempt integer not null, started text not null, seconds real, status text not null,
     reason text not null default '', last_node text not null default '', error_dir text not null default '',
-    proof_dir text not null default '');
+    proof_dir text not null default '', checked text not null default '', evidence text not null default '');
 create table if not exists request (
     id integer primary key, created text not null, target text not null, action text not null,
     tasks text not null default '[]', status text not null default 'waiting', message text not null default '');
+create table if not exists ba_check (
+    id integer primary key, created text not null, task text not null, state text not null,
+    evidence text not null default '', picture text not null default '');
 create table if not exists state (key text primary key, value text not null, updated text not null);
 """
 # run.status: running, ok, failed (some tasks), error (could not go on), stopped (killed or Ctrl+C),
 #   cancelled (stopped or skipped in the portal, so the scheduler does not start it again that day).
 # run.is_full: 0 when only some tasks were asked for, so it does not count as the daily run.
-# task_run.status: running, ok, failed. ok means that all steps went through, not that the game was checked.
-# task_run.proof_dir: screens the bot saw during a task that is ok.
+# task_run.status: running, ok, failed. ok means that all steps went through.
+# task_run.checked: what the game showed afterwards, see check.py: done, unknown, or nothing when there is no check.
+#   When it shows that something is left, the task is failed. evidence: what was read there.
+# task_run.proof_dir: screens the bot saw during a task that is ok, and check.jpg, the page of the check.
 # request: what the portal asks the scheduler to do. target is a bot id, blue_archive or scheduler, action is run, start or stop,
 #   tasks is empty for a full run. status: waiting, done, refused.
+# ba_check: what the game showed after the Blue Archive bot was done, see ba_check.py. state: done, left, unknown.
 # state: what the scheduler tells the portal, see scheduler/core.py, and what the portal keeps open, see portal/programs.py.
 
 
@@ -53,7 +59,7 @@ class Records:
         self.db.executescript(SCHEMA)
         for table, column, kind in (("run", "is_full", "integer not null default 0"),
                                     ("run", "stop_asked", "integer not null default 0"),
-                                    ("task_run", "proof_dir", "text not null default ''")):
+                                    *(("task_run", c, "text not null default ''") for c in ("proof_dir", "checked", "evidence"))):
             if column not in [c["name"] for c in self.db.execute(f"pragma table_info({table})")]:
                 try:
                     self.db.execute(f"alter table {table} add column {column} {kind}")
@@ -115,10 +121,32 @@ class Records:
         return self.db.execute("insert into task_run (run_id, task, attempt, started, status) "
                                "values (?,?,?,?,'running')", (run_id, task, attempt, now())).lastrowid
 
-    def end_task(self, row: int, outcome: Outcome, error_dir: str = "", proof_dir: str = "") -> None:
-        self.db.execute("update task_run set seconds=?, status=?, reason=?, last_node=?, error_dir=?, proof_dir=? where id=?",
+    def end_task(self, row: int, outcome: Outcome, error_dir: str = "", proof_dir: str = "", checked: str = "",
+                 evidence: str = "") -> None:
+        self.db.execute("update task_run set seconds=?, status=?, reason=?, last_node=?, error_dir=?, proof_dir=?, "
+                        "checked=?, evidence=? where id=?",
                         (round(outcome.seconds, 1), "ok" if outcome.ok else "failed", outcome.reason,
-                         outcome.last_node, error_dir, proof_dir, row))
+                         outcome.last_node, error_dir, proof_dir, checked, evidence, row))
+
+    def newest_try(self, bot_id: str, task: str, since: datetime) -> sqlite3.Row | None:
+        """The row the portal shows for that task: a later try that failed does not take away an earlier one that is ok."""
+        return self.db.execute(
+            "select t.* from task_run t join run r on r.id=t.run_id where r.bot=? and t.task=? and t.started>=? "
+            "and t.status in ('ok', 'failed') order by t.status='ok' desc, t.id desc limit 1",
+            (bot_id, task, since.isoformat(sep=" ", timespec="seconds"))).fetchone()
+
+    def set_check(self, row: int, status: str, reason: str, found, proof_dir: str, error_dir: str) -> None:
+        self.db.execute("update task_run set status=?, reason=?, checked=?, evidence=?, proof_dir=?, error_dir=? where id=?",
+                        (status, reason, found.state, found.evidence, proof_dir, error_dir, row))
+
+    def add_ba_check(self, task: str, state: str, evidence: str, picture: str) -> None:
+        self.db.execute("insert into ba_check (created, task, state, evidence, picture) values (?,?,?,?,?)",
+                        (now(), task, state, evidence, picture))
+
+    def ba_checks(self, since: datetime) -> dict[str, sqlite3.Row]:
+        """The newest check of each task."""
+        return {r["task"]: r for r in self.db.execute("select * from ba_check where created>=? order by id",
+                                                      (since.isoformat(sep=" ", timespec="seconds"),))}
 
     def last_run(self, bot_id: str, full_only: bool = False):
         run = self.db.execute("select * from run where bot=? and is_full>=? order by id desc limit 1",
@@ -128,19 +156,20 @@ class Records:
 
     def remove_old(self, days: int = 30) -> None:
         limit = datetime.now() - timedelta(days=days)
-        for folder in (*self.errors.glob("*"), *self.proofs.glob("*")):
+        for folder in (*self.errors.glob("*"), *self.proofs.glob("*"), *(self.folder / "ba_checks").glob("*")):
             if folder.is_dir() and datetime.fromtimestamp(folder.stat().st_mtime) < limit:
                 shutil.rmtree(folder, ignore_errors=True)
 
-    def save_proof(self, bot: Bot, task: Task, outcome: Outcome) -> str:
-        """For people to look at, so smaller than the pictures of a failure."""
-        if not outcome.proof:
+    def save_proof(self, bot: Bot, task: Task, outcome: Outcome, page: list) -> str:
+        """For people to look at, so smaller than the pictures of a failure. page: what the check saw."""
+        if not outcome.proof and not page:
             return ""
         folder = self.proofs / f"{datetime.now():%Y-%m-%d_%H%M%S}_{bot.id}_{task.name}"
         try:
             folder.mkdir(parents=True, exist_ok=True)
-            for i, (seconds, image) in enumerate(outcome.proof, 1):
-                Image.fromarray(image[:, :, ::-1].copy()).save(folder / f"{i}_{seconds:.0f}s.jpg", quality=80)
+            for name, image in [("check.jpg", image) for _, image in page] + [
+                    (f"{i}_{seconds:.0f}s.jpg", image) for i, (seconds, image) in enumerate(outcome.proof, 1)]:
+                Image.fromarray(image[:, :, ::-1].copy()).save(folder / name, quality=80)
         except OSError as error:  # never worth failing a task for
             log.warning("Could not keep the screens of %s: %s", task.name, error)
             return ""

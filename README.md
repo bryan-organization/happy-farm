@@ -23,6 +23,7 @@ python -m venv .venv
 .venv/Scripts/python -m runner bd2 --only PVP 郵件    # only these, the game must be open
 .venv/Scripts/python -m runner bd2 --check            # check the settings, no emulator needed
 .venv/Scripts/python -m runner bd2 --check --file x.toml   # check other settings before saving them
+.venv/Scripts/python -m runner bd2 --verify           # look in the game at what was done today, does no task
 .venv/Scripts/python -m runner bd2 --last             # result of the last run
 .venv/Scripts/python -m unittest discover tests
 ```
@@ -32,8 +33,14 @@ python -m venv .venv
 - **Report for an AI agent**: each failure gets a folder in `records/errors/` with screenshots and `report.md`. Paste `report.md`
   and attach `screen_at_failure.png`. Folders are removed after 30 days.
 - **Proof**: of each task that went through, the last screens before it went back to the home page (`home_step` in the
-  settings) are in `records/proof/`, also for 30 days. "ok" only means that all steps went through. Nothing checks in the
-  game yet whether it worked, so the portal shows it as 未驗收.
+  settings) are in `records/proof/`, also for 30 days.
+- **Check**: "ok" only means that all steps went through, so after that the runner looks in the game (`runner/check.py`).
+  Where to look and what means done is in the bot's repo, `assets/checks.json`; this repo opens that page, reads it twice
+  without pressing anything on it, and decides. *done*: every rule matches in both readings (已驗收 in the portal). *left*:
+  the game shows that something is left, so the task counts as failed, is tried once more, and gets a report. *unknown*:
+  anything else, such as a page that did not open (未驗收). Only what was seen counts as done. Tasks that must not be done
+  twice are judged by what the bot itself saw (`seen`, `less`), so `--verify` cannot check those afterwards. `--verify`
+  opens the game, writes what it finds to today's results, closes the game, and tries nothing again.
 - **History**: `records/runs.db` (SQLite), log in `records/<name>.log`. Nothing in `records/` goes to git.
 - **Exit code**: 0 all tasks ok, 1 some failed, 2 could not run, 3 stopped from the portal.
 - It does not start while the Blue Archive bot is running, because both use MuMu instance 0. Between tasks it checks again
@@ -62,6 +69,10 @@ python -m venv .venv
   has the portal open its program if that is closed. The bot does what is due. When its next task is more than 30 minutes
   away, the scheduler stops it and closes its game until the next of these times, also when you started it yourself. If you
   stop it, it stays off until the next one. If the PC was off at that time, it starts as soon as it can.
+- **Check of Blue Archive**: after it stopped that bot and before it closes the game, the scheduler has the game checked
+  (`runner/ba_check.py`, about 5 minutes). `tasks/check.py` in that bot's repo opens the pages and reads them, the same rules decide.
+  What is left is shown as failed, but not tried again. By hand, with the game open and the bot stopped:
+  `python -m runner.ba_check`. The log and pictures are in `records/ba_checks/`.
 - **Requests of the portal**: in the tables `request` and `state` of `records/runs.db`. Only the scheduler carries them out, so
   two bots never use the emulator at once. (While it is closed, the portal starts and stops Blue Archive.) A run that was
   stopped or taken back there does not start again before the next daily time. After the scheduler was off for more than
@@ -91,7 +102,7 @@ python -m venv .venv
   The button copies all of it for an AI agent.
 - **Blue Archive**: shows what it does now and next, and starts or stops its bot. The scheduler does that, or the
   portal itself while the scheduler is closed. Its API does not
-  tell what a task did, so the results come from its log (`runner/ba_log.py`). Settings and more are in its own portal. A bot that you start in its own
+  tell what a task did, so the results come from its log (`runner/ba_log.py`) and from the check in the game. Settings and more are in its own portal. A bot that you start in its own
   portal goes around the scheduler; the runner notices it before its next task and stops.
 - **Access**: it only listens on this PC (127.0.0.1), and every page needs the password. Wrong passwords make it wait
   longer and longer. Do not open its port in the firewall or router. From elsewhere, use

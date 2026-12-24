@@ -4,7 +4,9 @@ import logging
 import os
 import sys
 import tempfile
+import time
 import unittest
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -13,10 +15,10 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 os.environ["BLUE_ARCHIVE_URL"] = "http://127.0.0.1:1"  # never the real bot
-from runner import blue_archive  # noqa: E402
+from runner import ba_check, blue_archive, check  # noqa: E402
 from runner.config import ConfigError, load_bot  # noqa: E402
 from runner import farm as farm_module  # noqa: E402
-from runner.farm import Busy, Farm, Lock  # noqa: E402
+from runner.farm import Busy, Farm, Lock, emulator_in_use  # noqa: E402
 from runner.records import Records  # noqa: E402
 from runner.session import Outcome, Session, Step, Stopped  # noqa: E402
 
@@ -111,6 +113,108 @@ class FakeEmulator:
         return False
 
 
+RULE = {"entry": "Hunt", "page": "Title", "read": {"tickets": "Tickets", "mark": "Mark"},
+        "done": {"tickets": "^0/", "mark": "^$"}, "left": {"tickets": "^[1-9]"}, "ignore": {"where=goblin": ["mark"]}}
+
+
+class Game:
+    """A session on a page. readings: what each step finds, one after the other; None is not recognised."""
+    home_step = "Home"
+
+    def __init__(self, opens=True, **readings):
+        self.opens, self.readings, self.calls = opens, readings, []
+
+    def run(self, task):
+        self.calls.append(task.entry)
+        if task.entry not in self.readings:
+            return Outcome(self.opens or task.entry == "Home")
+        assert task.override[task.entry]["action"] == "DoNothing" and task.override[task.entry]["next"] == []
+        found = self.readings[task.entry]
+        found = found.pop(0) if isinstance(found, list) else found
+        return Outcome(found is not None, steps=[Step(0, task.entry, True, found or "")])
+
+    def screenshot(self):
+        return "page"
+
+
+class CheckTest(Base):
+    def check(self, game, rule=RULE, options=None, steps=()):
+        task = self.load().task("hunt")
+        task.check, task.options = rule, options or {}
+        with mock.patch.object(check.time, "sleep"):
+            return check.check(game, task, Outcome(True, steps=[Step(0, *s) for s in steps]))
+
+    def test_what_the_game_shows(self):
+        for tickets, mark, state in (("0/40", None, "done"), ("10/40", None, "left"), ("0/40", "", "unknown"), (None, None, "unknown"),
+                                     (["0/40", "8/40"], None, "unknown"), (["8/40", "0/40"], None, "unknown"),
+                                     ("nonsense", None, "unknown")):
+            game = Game(Title="t", Tickets=tickets, Mark=mark)
+            self.assertEqual(self.check(game).state, state, (tickets, mark))
+            self.assertEqual(game.calls[-1], "Home")
+        found = self.check(Game(Title="t", Tickets="0/40", Mark=""))
+        self.assertEqual((found.evidence, found.screens), ("tickets 0/40，mark 有", [(0.0, "page")]))
+
+    def test_another_page_or_none_decides_nothing(self):
+        for game in (Game(opens=False), Game(Title=None, Tickets="0/40", Mark=None), Game(Title=["t", None], Tickets="0/40", Mark=None)):
+            self.assertEqual((self.check(game).state, game.calls[-1]), ("unknown", "Home"))
+
+    def test_what_an_option_turned_off_is_ignored(self):
+        self.assertEqual(self.check(Game(Title="t", Tickets="0/40", Mark=""), options={"where": "goblin"}).state, "done")
+
+    def test_from_the_steps_of_the_task_itself(self):
+        rule = {"seen": ["Nothing"], "less": ["Before", "After"]}
+        for steps, state in (([("Nothing", True, "")], "done"), ([("Nothing", False, "")], "unknown"), ([], "unknown"),
+                             ([("Before", True, "6,696,142"), ("After", True, "6,696,112")], "done"),
+                             ([("Before", True, "6,696,142"), ("After", True, "6,696,142")], "unknown"),
+                             ([("Before", True, "6,696,142")], "unknown")):
+            game = Game()
+            self.assertEqual((self.check(game, rule, steps=steps).state, game.calls), (state, []))
+
+    def test_no_rule(self):
+        self.assertIsNone(self.check(Game(), {}))
+
+    def test_rules_come_from_the_repo_of_the_bot(self):
+        (self.root / "bot" / "assets" / "checks.json").write_text(json.dumps({"doc": [], "hunt": RULE}), encoding="utf-8")
+        self.assertEqual((self.load().task("hunt").check, self.load().task("mail").check), (RULE, {}))
+        self.assertEqual(set(check.steps_of(RULE)), {"Hunt", "Title", "Tickets", "Mark"})
+
+
+class BlueArchiveCheckTest(Base):
+    def go(self, code, should_stop=lambda: False):
+        """code: what the other program does; it gets the folder as its argument."""
+        records = Records(self.root / "records")
+        self.addCleanup(records.db.close)
+        ok = ba_check.check(records, should_stop, lambda folder: [sys.executable, "-c", code, str(folder)])
+        self.assertFalse(emulator_in_use(self.root / "records", 0))
+        return ok, {t: (r["state"], r["evidence"], r["picture"]) for t, r in records.ba_checks(datetime.min).items()}
+
+    def test_decides_from_what_that_program_read(self):
+        rule = {"page": True, "picture": "a.jpg", "done": {"t": "^0/"}, "left": {"t": "^[1-9]"}}
+        results = {
+            "Done": {**rule, "readings": [{"t": "0/5"}] * 2}, "Left": {**rule, "readings": [{"t": "3/5"}] * 2},
+            "Changed": {**rule, "readings": [{"t": "0/5"}, {"t": "3/5"}]}, "Once": {**rule, "readings": [{"t": "0/5"}]},
+            "Elsewhere": {**rule, "page": False, "readings": [{"t": "0/5"}] * 2}, "Nothing": {**rule, "readings": []},
+            "NoRule": {**rule, "done": {}, "readings": [{"t": "0/5"}] * 2}, "Missing": {**rule, "readings": [{"u": ""}] * 2},
+            "Error": {"error": "x", "picture": ""}}
+        ok, found = self.go("import sys, pathlib; pathlib.Path(sys.argv[1], 'result.json').write_text(" + ascii(json.dumps(results)) + ")")
+        self.assertTrue(ok)
+        self.assertEqual({t: f[0] for t, f in found.items()}, {
+            "Done": "done", "Left": "left", **dict.fromkeys(("Changed", "Once", "Elsewhere", "Nothing", "NoRule", "Missing", "Error"), "unknown")})
+        self.assertEqual((found["Left"][1], found["Nothing"][1], found["Error"][2]), ("t 3/5", "入唔到嗰頁", ""))
+        self.assertTrue(found["Done"][2].endswith("a.jpg"))
+
+    def test_no_result_changes_nothing(self):
+        for code in ("raise SystemExit(1)", "import sys, pathlib; pathlib.Path(sys.argv[1], 'result.json').write_text('[')",
+                     "import sys, pathlib; pathlib.Path(sys.argv[1], 'result.json').write_text('[]')"):
+            self.assertEqual(self.go(code), (False, {}))
+            time.sleep(1.1)  # its folder has the time as its name
+
+    def test_can_be_stopped(self):
+        begun = time.monotonic()
+        self.assertEqual(self.go("import time; time.sleep(60)", lambda: True), (False, {}))
+        self.assertLess(time.monotonic() - begun, 10)
+
+
 class FarmTest(Base):
     def setUp(self):
         super().setUp()
@@ -165,6 +269,48 @@ class FarmTest(Base):
         for row in rows:
             self.assertEqual(bool(row["proof_dir"]), row["status"] == "ok")
         self.assertEqual(sorted(p.name for p in Path(rows[0]["proof_dir"]).iterdir()), ["1_0s.jpg", "2_1s.jpg"])
+
+    def test_task_that_did_not_do_all_is_done_again(self):
+        """It says ok, but the game shows that something is left."""
+        left, done = (check.Result(state, "tickets", [(0.0, np.zeros((9, 16, 3), dtype=np.uint8))]) for state in ("left", "done"))
+        for found, failed, statuses in (([left, done], [], ["failed", "ok"]), ([left, left], ["hunt"], ["failed", "failed"])):
+            with self.subTest(statuses), mock.patch.object(
+                    check, "check", lambda session, task, outcome: found.pop(0) if task.name == "hunt" else None):
+                session, names, (_, rows) = self.go()
+                rows = [r for r in rows if r["task"] == "hunt"]
+                self.assertEqual((names, [r["status"] for r in rows]), (failed, statuses))
+                self.assertIn("something is left: tickets", rows[0]["reason"])
+                self.assertTrue((Path(rows[0]["error_dir"]) / "screen_at_failure.png").is_file())
+                if not failed:
+                    self.assertEqual((rows[1]["checked"], rows[1]["evidence"]), ("done", "tickets"))
+                    self.assertTrue((Path(rows[1]["proof_dir"]) / "check.jpg").is_file())
+
+    def test_verify_changes_the_results_of_today(self):
+        records = Records(self.root / "records")
+        self.addCleanup(records.db.close)
+        bot, picture = self.load(), [(0.0, np.zeros((9, 16, 3), dtype=np.uint8))]
+        hunt = bot.task("hunt")
+        for before, was, found, status, checked in (
+                ("ok", "", "done", "ok", "done"), ("ok", "", "left", "failed", "left"), ("ok", "", "unknown", "ok", "unknown"),
+                ("failed", "", "done", "ok", "done"), ("failed", "", "unknown", "failed", ""),
+                ("ok", "done", "unknown", "ok", "done"), ("ok", "done", "left", "failed", "left")):
+            with self.subTest(before=before, was=was, found=found):
+                hunt.check = RULE
+                row = records.start_task(records.start_run("t"), "hunt", 1)
+                records.end_task(row, Outcome(before == "ok", seconds=7.0), checked=was)
+                later = records.start_task(records.start_run("t"), "hunt", 1)
+                records.end_task(later, Outcome(False, "x"))
+                since = datetime.min
+                if before == "failed":
+                    records.db.execute("delete from task_run where id<?", (later,))
+                    row = later
+                with mock.patch.object(check, "check", return_value=check.Result(found, "tickets", picture)):
+                    self.assertEqual(farm_module.verify(bot, [hunt, bot.task("mail")], records, FakeSession({}), since), {"hunt": found})
+                    self.assertEqual(farm_module.verify(bot, [hunt], records, FakeSession({}), datetime.max), {})
+                got = records.db.execute("select * from task_run where id=?", (row,)).fetchone()
+                self.assertEqual((got["status"], got["checked"]), (status, checked))
+                self.assertEqual(bool(got["error_dir"]), found == "left")
+                records.db.execute("delete from task_run")
 
     def test_old_database_gets_the_new_column(self):
         folder = self.root / "records"

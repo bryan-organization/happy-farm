@@ -1,12 +1,14 @@
 {% extends "base.html" %}
-{% from "parts.html" import badge %}
+{% from "parts.html" import task_badge %}
 {% block title %}{{ name }}：{{ t.task }}{% endblock %}
 {% block body %}
 <p><a href="{{ url_for('bot', bot_id=bot_id) }}">← {{ name }}</a></p>
-<div class="row"><h1>{{ name }}：{{ t.task }}</h1>{{ badge(t | task_status, STATUS) }}</div>
+<div class="row"><h1>{{ name }}：{{ t.task }}</h1>{{ task_badge(t | task_status, STATUS) }}</div>
 <p>{{ t.started | clock }}，用咗 {{ t.seconds | length_of_time }}</p>
 {% if images %}
-<p><small>Bot 做呢個任務時最後見到嘅畫面，由舊到新，返主頁之前嗰啲。</small></p>
+{% if t.checked %}<p><strong>做完再入遊戲睇：</strong>{{ t.evidence }}{% if t.checked != 'done' %}（證據唔夠，所以未驗收）{% endif %}</p>
+{% else %}<p>呢個任務未有檢查，要自己睇畫面。</p>{% endif %}
+<p><small>{% if images[0] == 'check.jpg' %}第一張係檢查嗰陣嘅畫面。其他係 {% endif %}Bot 做呢個任務時最後見到嘅畫面，由舊到新。</small></p>
 <div class="proof">{% for i in images %}<a href="{{ url_for('proof_image', task_run=t.id, name=i) }}"><img src="{{ url_for('proof_image', task_run=t.id, name=i) }}" alt="第 {{ loop.index }} 張畫面" loading="lazy"></a>{% endfor %}</div>
 {% else %}<p>畫面過咗 30 日，已經刪除。</p>{% endif %}
 {% endblock %}

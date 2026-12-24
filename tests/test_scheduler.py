@@ -66,6 +66,7 @@ class SchedulerTest(unittest.TestCase):
         self.ran, self.results, self.asked = [], [], []
         self.during = lambda stop_asked: None
         self.ba_times = []
+        self.checks, self.check_ba = [], lambda records, should_stop: self.checks.append(records.get_state(core.BA_CHECKING)[0])
 
     def scheduler(self, ba):
         def run(bot, tasks, stop_asked):
@@ -81,9 +82,29 @@ class SchedulerTest(unittest.TestCase):
             self.records.end_run(run_id, status)
             return {"ok": 0, "failed": 1, "error": 2, "cancelled": 3}[status]
         made = core.Scheduler(self.records, lambda: [self.bot], run, ba, lambda: ba.calls.append("close game"),
-                              lambda: self.ba_times)
+                              lambda: self.ba_times, self.check_ba)
         made.off_since = datetime.now() - core.OFF_FOR  # it has been off for long enough
         return made
+
+    def test_checks_blue_archive_in_its_game_before_that_is_closed(self):
+        self.ba_times = [time(0, 0)]
+        for problem in (None, OSError("broken")):
+            ba = FakeBA(FakeBA.IDLE)
+            scheduler = self.scheduler(ba)
+            ba.following = [datetime.now() + timedelta(hours=9)]
+
+            def check(records, should_stop):
+                self.assertEqual((ba.now, records.get_state(core.BA_CHECKING)[0], should_stop()), (ba.STOPPED, "yes", False))
+                records.ask(core.BLUE_ARCHIVE, "start")
+                self.assertTrue(should_stop())  # the user wants that bot now
+                records.db.execute("delete from request")
+                ba.calls.append("check")
+                if problem:
+                    raise problem
+            scheduler.check_ba = check
+            scheduler.rest_blue_archive()
+            self.assertEqual(ba.calls, ["stop", "check", "close game"])
+            self.assertEqual(self.records.get_state(core.BA_CHECKING)[0], "")
 
     def test_waits_after_login_until_blue_archive_had_time_to_open(self):
         ba = FakeBA(FakeBA.CLOSED)

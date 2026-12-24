@@ -137,6 +137,14 @@ def create_app(root: Path, folder: Path, config: dict, keeper: Keeper, ba: data.
         return render_template("blue_archive.html", ba=data.blue_archive_view(records(), ba, keeper.states[BLUE_ARCHIVE]),
                                link=data.blue_archive_link(root, request.is_secure))
 
+    @app.get("/blue-archive/checks/<int:check_id>.jpg")
+    def ba_picture(check_id):
+        row = records().db.execute("select picture from ba_check where id=?", (check_id,)).fetchone() or abort(404)
+        picture, folder = Path(row["picture"]).resolve(), (records().folder / "ba_checks").resolve()
+        if folder not in picture.parents or not picture.is_file():
+            abort(404)
+        return send_from_directory(picture.parent, picture.name)
+
     @app.post("/blue-archive/<action>")
     def blue_archive_ask(action):
         if action not in ("start", "stop"):
@@ -241,7 +249,7 @@ def create_app(root: Path, folder: Path, config: dict, keeper: Keeper, ba: data.
     @app.get("/tasks/<int:task_run>")
     def task_proof(task_run):
         row, where = data.report_folder(records(), task_run, "proof") or abort(404)
-        images = sorted(p.name for p in where.glob("*.jpg"))
+        images = sorted((p.name for p in where.glob("*.jpg")), key=lambda n: (n != "check.jpg", n))
         return render_template("proof.html", t=row, images=images, bot_id=row["bot"],
                                name=names().get(row["bot"], row["bot"]))
 

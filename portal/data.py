@@ -9,10 +9,11 @@ from datetime import time as clock_time
 from pathlib import Path
 
 from runner import ba_log, blue_archive
+from runner.check import DONE, LEFT
 from runner.config import Bot, ConfigError, load_bot
 from runner.records import Records
 from runner.session import Stopped
-from scheduler.core import (BLUE_ARCHIVE, RUN_LIMIT_SECONDS, SCHEDULER, STARTING, WAIT_BUSY, WAIT_EMULATOR, WAIT_NO_STOP,
+from scheduler.core import (BA_CHECKING, BLUE_ARCHIVE, RUN_LIMIT_SECONDS, SCHEDULER, STARTING, WAIT_BUSY, WAIT_EMULATOR, WAIT_NO_STOP,
                             WAIT_OFF, blue_archive_times, is_due, last_due, last_time, next_time)
 
 from .programs import CLOSING, FAILED, MAX_FAILURES, OFF, ON, OPENING
@@ -33,7 +34,7 @@ BA_NAMES = {"Restart": "開遊戲", "Cafe": "咖啡廳", "StudentSchedule": "學
             "Maneuver": "合同火力演習", "Attendance": "出席簿", "EventMission": "活動每日任務", "EventStage": "活動關卡",
             "GrandAssault": "大決戰", "Mission": "每日任務獎勵", "ClearAP": "清體力", "FreePackage": "免費禮包", "DataUpdate": "更新資料"}
 # In one list of today, what needs a look comes first
-ORDER = {"failed": 0, "late": 1, "cancelled": 1, "running": 2, "again": 3, "waiting": 3, "none": 4, "unchecked": 6}
+ORDER = {"failed": 0, "late": 1, "cancelled": 1, "running": 2, "again": 3, "waiting": 3, "none": 4, "unchecked": 6, "ok": 8}
 
 
 def scheduler_alive(records: Records) -> bool:
@@ -46,11 +47,11 @@ def bot_ids(root: Path) -> list[str]:
 
 
 def task_status(row) -> str:
-    """A task the user stopped did not fail. And ok only means that all steps went through: nothing looked in the
-    game whether it worked, so it is not shown as done."""
+    """A task the user stopped did not fail. And ok only means that all steps went through, so it is shown as done
+    only when the check afterwards saw that in the game."""
     if row["status"] == "failed" and row["reason"] == Stopped.REASON:
         return "cancelled"
-    return "unchecked" if row["status"] == "ok" else row["status"]
+    return "unchecked" if row["status"] == "ok" and row["checked"] != DONE else row["status"]
 
 
 def by_need(tasks: list[dict]) -> list[dict]:
@@ -82,8 +83,9 @@ def bot_view(root: Path, records: Records, bot_id: str) -> dict:
     for row in records.db.execute(
         "select t.* from task_run t join run r on r.id=t.run_id where r.bot=? and t.started>=? order by t.id",
             (bot_id, since.isoformat(sep=" ", timespec="seconds"))):
-        # Once done is done: a later try that fails or is stopped does not change that
-        if row["task"] not in done or done[row["task"]]["status"] != "ok" or row["status"] in ("ok", "running"):
+        # Once done is done: a later try that fails or is stopped does not change that, unless the game shows it
+        if row["task"] not in done or done[row["task"]]["status"] != "ok" or row["status"] in ("ok", "running") \
+                or row["checked"] == LEFT:
             done[row["task"]] = row
     tasks = [{"name": t.name, "enabled": t.enabled, "row": done.get(t.name), "game": t.name in (bot.start_task, bot.end_task),
               "status": task_status(done[t.name]) if t.name in done else "none"} for t in bot.tasks if t.enabled or t.name in done]
@@ -109,7 +111,8 @@ def bot_view(root: Path, records: Records, bot_id: str) -> dict:
         state, text = "idle", f"下次：{'今日' if next_time.date() == now.date() else '聽日'} {next_time:%H:%M}"
     counted = [t for t in tasks if t["enabled"] and not t["game"]]  # opening the game is no daily task
     return {**view, "name": bot.name, "tasks": tasks, "state": state, "text": text, "since": since,
-            "ok": sum(t["status"] == "unchecked" for t in counted), "total": len(counted),
+            "ok": sum(t["status"] in ("unchecked", "ok") for t in counted), "total": len(counted),
+            "checked": sum(t["status"] == "ok" for t in counted),
             "failed": [t["name"] for t in tasks if t["status"] == "failed"],
             "today": by_need([t for t in tasks if not t["game"] or t["status"] == "failed"]),
             "choices": [{"name": t.name, "enabled": t.enabled} for t in bot.tasks
@@ -160,12 +163,13 @@ def blue_archive_link(root: Path, outside: bool) -> str:
     return "http://127.0.0.1:23467/"
 
 
-def blue_archive_today(root: Path, groups: dict, on: bool, now: datetime) -> dict:
+def blue_archive_today(root: Path, groups: dict, on: bool, now: datetime, checks) -> dict:
     """Today begins at the first of its times, the daily reset of the game."""
     times = blue_archive_times(root)
     since = last_time(min(times, default=clock_time(3, 0)), now)
     begun = max((last_time(t, now) for t in times), default=datetime.min)  # when it should have done what was due by then
     runs = ba_log.runs(root.parent / BA_LOGS, since)
+    checked = checks(since)
     following = {t["name"]: t["next_run"] for key in groups for t in groups[key]}
     ahead = [t["name"] for t in groups["running"] + groups["pending"]] if on else []
     tasks = []
@@ -184,10 +188,18 @@ def blue_archive_today(root: Path, groups: dict, on: bool, now: datetime) -> dic
         notes = [*last["errors"], *last["warnings"]][:3] if last else []
         if status == "failed" and last and not notes:
             notes = ["the bot ended during this task" if last["status"] == "open" else "ended without a result"]
-        tasks.append({"name": BA_NAMES.get(name, name), "status": status, "last": last, "times": len(done), "notes": notes,
+        check = checked.get(name)
+        if not last or not check or datetime.fromisoformat(check["created"]) < (last["ended"] or last["started"]):
+            check = None  # it was done again after that
+        elif status in ("unchecked", "failed"):  # what the game shows counts, also when the bot had a problem
+            status = {DONE: "ok", LEFT: "failed"}.get(check["state"], status)
+            if check["state"] == LEFT:
+                notes = ["遊戲入面仲有嘢未做", *notes]
+        tasks.append({"name": BA_NAMES.get(name, name), "status": status, "last": last, "times": len(done), "notes": notes, "check": check,
                       "next": following.get(name, "")})
     return {"since": since, "tasks": tasks, "today": by_need(tasks), "total": len(tasks),
-            "ok": sum(t["status"] == "unchecked" for t in tasks), "failed": [t["name"] for t in tasks if t["status"] == "failed"]}
+            "ok": sum(t["status"] in ("unchecked", "ok") for t in tasks), "checked": sum(t["status"] == "ok" for t in tasks),
+            "failed": [t["name"] for t in tasks if t["status"] == "failed"]}
 
 
 def blue_archive_view(records: Records, ba: BlueArchive, program: str = "") -> dict:
@@ -202,6 +214,8 @@ def blue_archive_view(records: Records, ba: BlueArchive, program: str = "") -> d
     on = state in (blue_archive.IDLE, blue_archive.BUSY) and bool(answer)
     if asked:
         text = "收到，其他 run 做完就會開始" if asked[-1] == "start" else "停緊"
+    elif not on and scheduler_alive(records) and records.get_state(BA_CHECKING)[0]:
+        text = "做完，入緊遊戲驗收"
     elif state == blue_archive.CLOSED:
         text = "程式未開" + daily
     elif not answer:
@@ -217,7 +231,7 @@ def blue_archive_view(records: Records, ba: BlueArchive, program: str = "") -> d
         text = "做緊任務"
     else:
         text = f"等緊下個任務 {groups['waiting'][0]['next_run'][:16]}" if groups["waiting"] else "冇嘢做"
-    return {**blue_archive_today(root, groups, on, now), "state": state, "text": text, "on": on, "asked": bool(asked), "groups": groups, "borrowed": borrowed,
+    return {**blue_archive_today(root, groups, on, now, records.ba_checks), "state": state, "text": text, "on": on, "asked": bool(asked), "groups": groups, "borrowed": borrowed,
             "refused": refused(records, BLUE_ARCHIVE)}
 
 

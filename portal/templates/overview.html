@@ -1,10 +1,15 @@
 {% extends "base.html" %}
-{% from "parts.html" import program, run_or_stop, error_list, badge, today, task_link, ba_buttons, scheduler_off %}
+{% from "parts.html" import program, run_or_stop, error_list, task_badge, today, task_link, ba_buttons, scheduler_off %}
 {% block body %}
-<h1>今日進度</h1>
+<h1>總覽</h1>
 <div id="live">
 {{ scheduler_off(alive) }}
-<p><small>「未驗收」即係 bot 行完成個流程，但未有嘢去遊戲確認真係做到。BrownDust2 撳入去可以睇 bot 當時見到嘅畫面。</small></p>
+<section class="card">
+{{ program(token, programs.scheduler, 'Scheduler', '到時間自動做任務') }}
+{{ program(token, programs.blue_archive, 'Blue Archive 程式', '佢自己個 portal，開咗唔等於開始做任務') }}
+</section>
+<h2 class="apart">今日進度</h2>
+<p><small>「已驗收」即係做完之後，喺遊戲入面見到證據。「未驗收」即係 bot 行完成個流程，但未見到證據，可以撳入去睇畫面。</small></p>
 {% for bot in bots %}
 <section class="card">
 <div class="row">
@@ -15,7 +20,7 @@
 {{ today(bot, STATUS) }}
 <ul class="tasks">
 {% for t in bot.today %}{% set link = task_link(t) | trim if t.row else '' %}
-<li>{% if link %}<a href="{{ link }}">{{ t.name }}</a>{% else %}<span>{{ t.name }}</span>{% endif %} {{ badge(t.status, STATUS) }}</li>
+<li>{% if link %}<a href="{{ link }}">{{ t.name }}</a>{% else %}<span>{{ t.name }}</span>{% endif %} {{ task_badge(t.status, STATUS) }}</li>
 {% endfor %}
 </ul>
 {% if bot.refused %}<p class="bad-text">{{ bot.refused }}</p>{% endif %}
@@ -34,7 +39,7 @@
 {{ today(ba, STATUS) }}
 <ul class="tasks">
 {% for t in ba.today %}
-<li><span>{{ t.name }}{% if t.notes %} <a href="{{ url_for('blue_archive') }}" class="warn">有警告</a>{% endif %}</span> {{ badge(t.status, STATUS) }}</li>
+<li><span>{% if t.check and t.check.picture %}<a href="{{ url_for('ba_picture', check_id=t.check.id) }}">{{ t.name }}</a>{% else %}{{ t.name }}{% endif %}{% if t.notes %} <a href="{{ url_for('blue_archive') }}" class="warn">有警告</a>{% endif %}</span> {{ task_badge(t.status, STATUS) }}</li>
 {% endfor %}
 </ul>
 {% if ba.refused %}<p class="bad-text">{{ ba.refused }}</p>{% endif %}
@@ -44,10 +49,5 @@
 <h2 class="apart">最近嘅錯誤</h2>
 {{ error_list(recent) }}
 {% endif %}
-<h2 class="apart">程式</h2>
-<section class="card">
-{{ program(token, programs.scheduler, 'Scheduler', '到時間自動做任務') }}
-{{ program(token, programs.blue_archive, 'Blue Archive 程式', '佢自己個 portal，開咗唔等於開始做任務') }}
-</section>
 </div>
 {% endblock %}

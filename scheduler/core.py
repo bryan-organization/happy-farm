@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 from datetime import time as clock_time
 from pathlib import Path
 
-from runner import blue_archive
+from runner import ba_check, blue_archive
 from runner.config import ROOT, Bot, ConfigError, load_bot
 from runner.emulator import MuMu
 from runner.farm import emulator_in_use
@@ -31,6 +31,7 @@ FORGET_AFTER = timedelta(minutes=10)        # requests that waited while the sch
 BLUE_ARCHIVE = "blue_archive"               # targets of a request, all others are bot ids
 SCHEDULER = "scheduler"
 BA_DAY = "blue_archive.day"                 # state: the newest of its daily times that was dealt with
+BA_CHECKING = "blue_archive.checking"       # state: not empty while its game is being checked
 BA_SOON = timedelta(minutes=30)             # that bot stays on when its next task is this near, such as another try
 STOPPED = 3                                 # exit code of the runner
 
@@ -125,9 +126,9 @@ def run_in_process(bot: Bot, tasks: list[str], stop_asked: Callable[[], bool]) -
 
 class Scheduler:
     def __init__(self, records: Records, bots=load_bots, run=run_in_process, ba=blue_archive, close_ba_game=None,
-                 ba_times=blue_archive_times):
+                 ba_times=blue_archive_times, check_ba=ba_check.check):
         self.records, self.bots, self.run, self.ba, self.ba_times = records, bots, run, ba, ba_times
-        self.ba_not_before = datetime.min
+        self.ba_not_before, self.check_ba = datetime.min, check_ba
         self.close_ba_game = close_ba_game or (lambda: MuMu(ba.EMULATOR).stop_package(ba.PACKAGE))
         self.not_before: dict[str, datetime] = {}
         self.off_since: datetime | None = None
@@ -291,7 +292,19 @@ class Scheduler:
             return
         self.borrowed.unlink(missing_ok=True)
         self.holding, self.off_since = False, datetime.now() - OFF_FOR  # it is not just starting, a run can begin
+        self.check_blue_archive()
         self.close_game()
+
+    def check_blue_archive(self) -> None:
+        """Its log only says what it tried. The game is still open, so look there for what was really done."""
+        log.info("Blue Archive: checking in the game what was done")
+        self.records.set_state(BA_CHECKING, "yes")
+        try:
+            self.check_ba(self.records, lambda: self.quit_asked() or bool(self.requests(BLUE_ARCHIVE, "start", "stop")))
+        except Exception:
+            log.exception("The check of Blue Archive had a problem, going on")
+        finally:
+            self.records.set_state(BA_CHECKING, "")
 
     def close_game(self) -> None:
         try:

@@ -16,6 +16,7 @@ from maa.resource import Resource
 from maa.tasker import Tasker
 from maa.toolkit import Toolkit
 
+from . import check
 from .config import Bot, Task
 
 log = logging.getLogger("runner")
@@ -101,6 +102,7 @@ def check_references(bot: Bot, resource: Resource) -> list[str]:
         for node, fields in task.override.items():
             following = fields.get("next", [])
             names += [node] + ([following] if isinstance(following, str) else following)
+        names += check.steps_of(task.check)
         problems += [f"{task.name}: the bot has no step {n}" for n in names if re.sub(r"^\[.*?\]", "", n) not in nodes]
     return problems
 
@@ -148,7 +150,7 @@ class Session:
         self.bot = bot
         self.resource = load_resource(bot, maa_dir)
         problems = check_references(bot, self.resource) + check_agent(self.resource, tasks)
-        self.home_steps = steps_from(self.resource, bot.home_step)
+        self.home_step, self.home_steps = bot.home_step, steps_from(self.resource, bot.home_step)
         if problems:
             raise SessionError("; ".join(problems))
         self.controller = AdbController(str(adb_path), serial,

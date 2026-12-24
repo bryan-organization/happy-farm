@@ -20,6 +20,7 @@ class Task:
     limit_seconds: int
     enabled: bool = True
     options: dict = field(default_factory=dict)
+    check: dict = field(default_factory=dict)  # how to see in the game whether it was done, see check.py
 
 
 @dataclass
@@ -79,6 +80,8 @@ def load_bot(bot_id: str, root: Path = ROOT, path: Path | None = None) -> Bot:
         raise ConfigError(f"Cannot find {interface_path}")
     interface = json.loads(interface_path.read_text(encoding="utf-8-sig"))
     known = {t["name"]: t for t in interface["task"]}
+    checks_path = repo / "assets" / "checks.json"
+    checks = json.loads(checks_path.read_text(encoding="utf-8-sig")) if checks_path.is_file() else {}
 
     tasks = []
     for item in raw["task"]:
@@ -87,7 +90,8 @@ def load_bot(bot_id: str, root: Path = ROOT, path: Path | None = None) -> Bot:
             raise ConfigError(f"No task {name!r} in the bot, available: {list(known)}")
         override, options = build_override(interface, known[name], item.get("options", {}))
         limit = item.get("limit_seconds", raw.get("task_limit_seconds", 300))
-        tasks.append(Task(name, known[name]["entry"], override, limit, item.get("enabled", True), options))
+        tasks.append(Task(name, known[name]["entry"], override, limit, item.get("enabled", True), options,
+                          checks.get(name, {})))
 
     names = [t.name for t in tasks]
     for key in ("start_task", "end_task"):
