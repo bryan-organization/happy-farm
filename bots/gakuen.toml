@@ -1,0 +1,75 @@
+# Gakuen Idolmaster (Japan). Tasks run from top to bottom.
+# Task and option names must match assets/interface.json in the bot's repo.
+
+name = "學園偶像大師"
+repo = "../gakueen-idol-master-bot"           # from the happy-farm folder
+package = "com.bandainamcoent.idolmaster_gakuen"
+
+start_task = "啟動遊戲"      # also used to restart the game after a failure
+end_task = "結束遊戲"        # always runs last, even after failures
+home_step = "MakeSureAtHome"  # goes back to the home page. Screens after it say nothing about a task, so they are not kept
+
+task_limit_seconds = 300    # a task that takes longer is stopped and counts as failed
+retries = 1                 # tries again after restarting the game
+
+[schedule]
+enabled = true              # the user switched it on, 2026-12-24
+daily_time = "05:00"        # this PC's time. The game's day begins at 04:00 (05:00 in Japan)
+
+[emulator]
+index = 0                   # MuMu instance, shared with Blue Archive and BrownDust2
+stop_packages = ["com.mumu.store"]   # its full-screen ads cover the game
+
+[[task]]
+name = "啟動遊戲"
+limit_seconds = 2400        # may have to download game data first
+
+[[task]]
+name = "收集金幣"
+
+[[task]]
+name = "工作"
+[task.options]
+"工作偶像" = "ことね同広"
+
+[[task]]
+name = "PVP"
+limit_seconds = 900         # 5 fights, more than a minute each
+
+[[task]]
+name = "每日商店"           # spends マニー, a refresh for ジュエル is never pressed
+[task.options]
+"商店：おすすめ" = "換"
+"商店：レッスンノート" = "唔換"
+"商店：ベテランノート" = "唔換"
+"商店：サポート強化Pt" = "唔換"
+"商店：センスノート（3 種）" = "唔換"
+"商店：ロジックノート（3 種）" = "唔換"
+"商店：アノマリーノート（3 種）" = "唔換"
+"商店：再挑戦チケット" = "唔換"
+"商店：記録の鍵" = "唔換"
+"商店：偶像碎片（3 種）" = "唔換"
+"商店：免費刷新再換" = "唔刷新"
+
+[[task]]
+name = "活動幣扭蛋"         # 2 pulls, 20 フレンドコイン
+
+[[task]]
+name = "支援卡升級"         # 2 levels, サポート強化Pt
+
+[[task]]
+name = "AP商店"             # 10 AP for each item
+[task.options]
+"AP：サポート強化Ptアップ" = "2 個"
+"AP：ノート数アップ" = "2 個"
+"AP：再挑戦チケット" = "2 個"
+"AP：再生成チケット" = "2 個"
+
+[[task]]
+name = "禮物"
+
+[[task]]
+name = "任務"
+
+[[task]]
+name = "結束遊戲"
