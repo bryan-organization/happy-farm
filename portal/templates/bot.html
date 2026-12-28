@@ -2,7 +2,8 @@
 {% from "parts.html" import badge, task_badge, scheduler_off, run_or_stop, task_link %}
 {% block title %}{{ bot.name }} · Happy Farm{% endblock %}
 {% block body %}
-<p><a href="{{ url_for('overview') }}">← 總覽</a></p>
+<p class="up"><a href="{{ url_for('overview') }}">← 總覽</a></p>
+<div class="split">
 <div id="live">
 <div class="row"><h1>{{ bot.name }}</h1><span class="state {{ bot.state }}">{{ bot.text }}</span></div>
 {{ scheduler_off(alive) }}
@@ -15,15 +16,16 @@
 <h2 class="apart">今日 <small>由 {{ bot.since | clock }} 計起，行完 {{ bot.ok }} / {{ bot.total }}，已驗收 {{ bot.checked }}</small></h2>
 <ul class="list card">
 {% for t in bot.tasks %}{% set link = task_link(t) | trim if t.row else '' %}
-<li><div><span>{% if link %}<a href="{{ link }}">{{ t.name }}</a>{% else %}{{ t.name }}{% endif %}
-{% if t.row and t.row.evidence and t.status != 'failed' %}<small class="block">{{ t.row.evidence }}</small>{% endif %}
-{% if t.status == 'failed' %}<small class="block bad-text">{{ t.row.reason }}{% if t.row.error_dir %}
- <a href="{{ url_for('task_error', task_run=t.row.id) }}">睇報告</a>{% endif %}</small>{% endif %}</span>
+<li><div class="result"><span class="what">{% if link %}<a href="{{ link }}">{{ t.name }}</a>{% else %}{{ t.name }}{% endif %}</span>
+{% if t.status == 'failed' %}<small class="about bad-text">{{ t.row.reason }}{% if t.row.error_dir %}
+ <a href="{{ url_for('task_error', task_run=t.row.id) }}">睇報告</a>{% endif %}</small>
+{% elif t.row and t.row.evidence %}<small class="about">{{ t.row.evidence }}</small>{% endif %}
 <span class="right">{% if t.row %}<small>{{ t.row.started | clock }} {{ t.row.seconds | length_of_time }}</small> {% endif %}{{ task_badge(t.status, STATUS) }}</span></div></li>
 {% endfor %}
 </ul>
 {% endif %}
 </div>
+<div class="side">
 {% if bot.choices %}
 <details class="card">
 <summary>只做部分任務</summary>
@@ -46,4 +48,6 @@
 {% endfor %}
 </ul>
 {% else %}<p>未做過。</p>{% endif %}
+</div>
+</div>
 {% endblock %}

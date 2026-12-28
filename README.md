@@ -93,6 +93,8 @@ python -m venv .venv
   What they print is in `records/programs/`. The portal itself is opened by the supervisor in `my-tiny-scripts`.
 - **Needs the scheduler** for "run now" and "stop" of a bot. Without it those buttons are off, and everything else still works.
 - **First page**: today's tasks of all bots, those that need a look first. Click a BrownDust2 task to see what the bot saw.
+- **Two layouts** of the same pages: `style.css` is the one for phones, and from 1100 pixels wide `wide.css` comes on top of
+  it: a menu with all bots on the left, a column for each bot on the first page, tasks as a table.
 - **Today** begins at the bot's daily time, as for the scheduler. For Blue Archive, at the first of its times.
 - **Only some tasks**: opens and closes the game around them, and does not count as the daily run.
 - **Settings**: changes only the values in `bots/<name>.toml`, comments stay. The runner's check comes first, and nothing is

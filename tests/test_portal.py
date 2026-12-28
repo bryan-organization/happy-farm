@@ -169,6 +169,15 @@ class ProgressTest(Pages):
         self.alive()
         self.assertNotIn("Scheduler 未開", self.web.get("/bots/t").text)
 
+    def test_menu_with_all_bots_beside_every_page(self):
+        self.run_of(("start", True))
+        for path in ("/", "/bots/t", "/bots/t/settings", "/blue-archive", "/errors", "/runs/1", "/nothing"):
+            page = self.web.get(path).text
+            menu = page[page.index('id="menu"'):page.index('href="/errors"')]
+            self.assertEqual(re.findall('href="([^"]+)"', menu), ["/bots/t", "/blue-archive"], path)
+            self.assertEqual("aria-current" in menu, path.startswith(("/bots/t", "/blue-archive")), path)
+        self.assertNotIn('id="menu"', self.app.test_client().get("/login").text)
+
     def test_stopped_by_the_user_is_not_a_failure(self):
         self.run_of(("start", True))
         run_id = self.records.start_run("t")

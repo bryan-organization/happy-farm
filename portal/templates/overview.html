@@ -4,12 +4,13 @@
 <h1>總覽</h1>
 <div id="live">
 {{ scheduler_off(alive) }}
-<section class="card">
+<section class="card programs">
 {{ program(token, programs.scheduler, 'Scheduler', '到時間自動做任務') }}
 {{ program(token, programs.blue_archive, 'Blue Archive 程式', '佢自己個 portal，開咗唔等於開始做任務') }}
 </section>
 <h2 class="apart">今日進度</h2>
 <p><small>「已驗收」即係做完之後，喺遊戲入面見到證據。「未驗收」即係 bot 行完成個流程，但未見到證據，可以撳入去睇畫面。</small></p>
+<div class="bots">
 {% for bot in bots %}
 <section class="card">
 <div class="row">
@@ -45,6 +46,7 @@
 {% if ba.refused %}<p class="bad-text">{{ ba.refused }}</p>{% endif %}
 <div class="buttons">{{ ba_buttons(token, ba) }}</div>
 </section>
+</div>
 {% if recent %}
 <h2 class="apart">最近嘅錯誤</h2>
 {{ error_list(recent) }}

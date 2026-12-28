@@ -65,6 +65,23 @@ def create_app(root: Path, folder: Path, config: dict, keeper: Keeper, ba: data.
             response.headers["Cache-Control"] = "no-store"
         return response
 
+    def bots() -> list[dict]:
+        if "bots" not in g:
+            g.bots = [data.bot_view(root, records(), i) for i in data.bot_ids(root)]
+        return g.bots
+
+    def blue_archive_now() -> dict:
+        if "blue_archive" not in g:
+            g.blue_archive = data.blue_archive_view(records(), ba, keeper.states[BLUE_ARCHIVE])
+        return g.blue_archive
+
+    def menu() -> list[dict]:
+        """All bots, beside every page on a wide screen."""
+        here = request.view_args or {}
+        return [*({**b, "link": url_for("bot", bot_id=b["id"]), "here": here.get("bot_id") == b["id"]} for b in bots()),
+                {**blue_archive_now(), "name": "Blue Archive", "link": url_for("blue_archive"),
+                 "here": request.endpoint == "blue_archive", "state": "running" if blue_archive_now()["on"] else "idle"}]
+
     @app.context_processor
     def common():
         if "token" not in session:
@@ -72,7 +89,7 @@ def create_app(root: Path, folder: Path, config: dict, keeper: Keeper, ba: data.
         alive = data.scheduler_alive(records()) if session.get("in") else False
         programs = data.programs_view(root, records(), keeper.states) if session.get("in") else {}
         return {"token": session["token"], "alive": alive, "logged_in": session.get("in"), "STATUS": STATUS,
-                "programs": programs}
+                "programs": programs, "menu": menu() if session.get("in") else []}
 
     @app.template_filter("clock")
     def clock(text):
@@ -96,7 +113,7 @@ def create_app(root: Path, folder: Path, config: dict, keeper: Keeper, ba: data.
         return bot_id
 
     def names() -> dict[str, str]:
-        return {i: data.bot_view(root, records(), i)["name"] for i in data.bot_ids(root)}
+        return {b["id"]: b["name"] for b in bots()}
 
     def ask(target: str, action: str, tasks=()) -> bool:
         """The scheduler does it, so two bots never use the emulator at once."""
@@ -128,13 +145,11 @@ def create_app(root: Path, folder: Path, config: dict, keeper: Keeper, ba: data.
 
     @app.get("/")
     def overview():
-        bots = [data.bot_view(root, records(), i) for i in data.bot_ids(root)]
-        return render_template("overview.html", bots=bots, ba=data.blue_archive_view(records(), ba, keeper.states[BLUE_ARCHIVE]),
-                               recent=data.errors(records(), {b["id"]: b["name"] for b in bots}, 3))
+        return render_template("overview.html", bots=bots(), ba=blue_archive_now(), recent=data.errors(records(), names(), 3))
 
     @app.get("/blue-archive")
     def blue_archive():
-        return render_template("blue_archive.html", ba=data.blue_archive_view(records(), ba, keeper.states[BLUE_ARCHIVE]),
+        return render_template("blue_archive.html", ba=blue_archive_now(),
                                link=data.blue_archive_link(root, request.is_secure))
 
     @app.get("/blue-archive/checks/<int:check_id>.jpg")

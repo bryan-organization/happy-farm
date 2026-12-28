@@ -55,15 +55,18 @@ document.addEventListener("click", async (event) => {
   if (done) window.getSelection().removeAllRanges();
 });
 
-// Keeps the page up to date
+// Keeps the page up to date. The menu with the bots is only on wide screens
 async function refresh() {
-  const live = document.getElementById("live");
-  if (!live || document.hidden || sending) return;
+  const parts = [...document.querySelectorAll("#live, #menu")].filter((part) => part.offsetParent);
+  if (!parts.length || document.hidden || sending) return;
   try {
     const answer = await fetch(location.href);
     if (answer.redirected) return location.reload();  // has to log in again
-    const fresh = new DOMParser().parseFromString(await answer.text(), "text/html").getElementById("live");
-    if (fresh && fresh.innerHTML !== live.innerHTML) live.innerHTML = fresh.innerHTML;
+    const page = new DOMParser().parseFromString(await answer.text(), "text/html");
+    for (const part of parts) {
+      const fresh = page.getElementById(part.id);
+      if (fresh && fresh.innerHTML !== part.innerHTML) part.innerHTML = fresh.innerHTML;
+    }
   } catch {
     // The portal is closed or the network is away, try again later
   }

@@ -1,0 +1,75 @@
+/* The layout for computers, on top of style.css: all bots in a menu on the left, and what is below each other
+   on a phone is side by side. base.html loads it from 1100px on. */
+body.in { display: grid; grid-template-columns: 268px minmax(0, 1fr); min-height: 100vh; }
+.in main { width: 100%; max-width: 1680px; margin: 0; padding: 12px 28px 48px; }
+button, .button { min-height: 38px; padding: 6px 16px; }
+
+/* Menu */
+.in header { height: 100vh; margin: 0; overflow-y: auto; border: 0; border-right: 1px solid var(--line); }
+.in nav { flex-direction: column; align-items: stretch; gap: 2px; min-height: 100%; padding: 16px 10px; }
+.brand { display: block; padding: 0 12px 12px; font-size: 1.15rem; }
+.menu { display: grid; gap: 2px; margin: 6px 0; padding: 6px 0; border: solid var(--line); border-width: 1px 0; }
+nav a { padding: 8px 12px; border-radius: 8px; }
+nav a:hover { background: var(--none-bg); }
+nav a[aria-current] { background: var(--good-bg); box-shadow: none; }
+.menu a { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--text); }
+.menu small { font-weight: 400; }
+.up { display: none; } /* the menu does that */
+.in nav form { margin: auto 0 0; }
+.in nav form button { width: 100%; padding: 8px 12px; text-align: left; }
+
+/* Overview: a column for each bot, with its buttons at the top so that they are all in one line */
+.programs { display: grid; grid-template-columns: 1fr 1fr; gap: 0 32px; }
+.program + .program { border: 0; margin: 0; padding: 0; }
+.bots { display: grid; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); gap: 14px; align-items: start; margin-bottom: 14px; }
+.bots .card { display: flex; flex-direction: column; margin: 0; }
+.bots .tasks { order: 1; margin-bottom: 0; }
+.tasks li { min-height: 34px; }
+.tasks li > a { padding: 5px 0; }
+
+/* A bot: today on the left, the rest on the right */
+.split { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 0 24px; align-items: start; }
+.side { padding-top: 12px; }
+
+/* Tasks as a table */
+.list li > .result { grid-template-columns: minmax(150px, 220px) minmax(0, 1fr) 190px; gap: 0 20px; min-height: 40px; padding: 6px 16px; }
+.list.dated li > .result { grid-template-columns: 150px minmax(0, 1fr) 190px 180px; }
+.list.past li > .result { grid-template-columns: minmax(150px, 220px) minmax(0, 1fr) 250px; }
+.list.errors li > .result { grid-template-columns: minmax(200px, 380px) minmax(0, 1fr) 90px; }
+.result .about { grid-column: 2; }
+.result .next { grid-column: 3; }
+.result .right { grid-column: -2; grid-row: 1; display: flex; align-items: center; justify-content: space-between; gap: 8px; white-space: nowrap; }
+.result .right > :only-child { margin-left: auto; }
+
+/* Pictures side by side, the text of a report beside its pictures */
+.proof { display: flex; flex-wrap: wrap; }
+.proof img { height: min(46vh, 480px); margin: 0; }
+.report { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 420px); gap: 0 24px; align-items: start; }
+.report > div { order: 1; }
+.report > pre { margin-top: 8px; }
+.report > pre:only-child { grid-column: 1 / -1; }
+.shots { flex-wrap: wrap; overflow: visible; }
+.shots img { height: auto; max-width: 100%; max-height: 420px; }
+
+/* Settings: tasks on the left, the rest and the button on the right */
+.settings { display: grid; grid-template: "what when" auto "what fail" auto "what save" 1fr / minmax(0, 1fr) 340px; gap: 0 24px; align-items: start; }
+.settings .when { grid-area: when; }
+.settings .what { grid-area: what; }
+.settings .fail { grid-area: fail; }
+.settings .save { grid-area: save; align-self: end; }
+.settings .save button { width: 100%; }
+.settings fieldset { display: flow-root; padding: 8px 0; }
+.settings legend { width: 200px; }
+.options { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 4px 20px; margin-left: 210px; }
+legend + .options { clear: none; }
+.options .field { display: block; margin: 0; }
+.options .field label { display: block; color: var(--soft); font-size: .85rem; }
+.options .field select { width: 100%; }
+
+/* A small window or laptop */
+@media (max-width: 1299px) {
+  .split { display: block; }
+  .list.dated li > .result { grid-template-columns: 150px minmax(0, 1fr) 190px; }
+  .result .next { grid-column: 2; }
+  .settings { grid-template-columns: minmax(0, 1fr) 280px; }
+}

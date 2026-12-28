@@ -6,10 +6,14 @@
 <p>{{ when | clock }}　<span class="bad-text">{{ reason }}</span></p>
 {% if text %}
 <div class="buttons"><button class="main" type="button" data-copy="report">複製畀 AI</button></div>
+<div class="report">
 {% if images %}
+<div>
 <p><small>貼咗文字之後，再加第一張截圖。長撳或者右撳就可以儲存。</small></p>
 <div class="shots">{% for i in images %}<a href="{{ url_for('task_image', task_run=id, name=i) }}"><img src="{{ url_for('task_image', task_run=id, name=i) }}" alt="{{ i }}" loading="lazy"><small>{{ i }}</small></a>{% endfor %}</div>
+</div>
 {% endif %}
 <pre id="report">{{ text }}</pre>
+</div>
 {% else %}<p>報告過咗 30 日，已經刪除。</p>{% endif %}
 {% endblock %}

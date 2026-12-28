@@ -6,13 +6,21 @@
 <meta name="color-scheme" content="light dark">
 <title>{% block title %}Happy Farm{% endblock %}</title>
 <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='wide.css') }}" media="(min-width: 1100px)">
 <script src="{{ url_for('static', filename='app.js') }}" defer></script>
 </head>
-<body>
+<body{% if logged_in %} class="in"{% endif %}>
 {% from "parts.html" import post %}
 {% if logged_in %}
 <header><nav>
+<strong class="brand">Happy Farm</strong>
 <a href="{{ url_for('overview') }}"{% if request.endpoint == 'overview' %} aria-current="page"{% endif %}>總覽</a>
+<div class="menu" id="menu">
+{% for b in menu %}
+<a href="{{ b.link }}"{% if b.here %} aria-current="page"{% endif %}><span>{{ b.name }}<small class="block state {{ b.state }}">{{ b.text }}</small></span>
+{% if b.failed %}<span class="badge failed">{{ b.failed | length }} 失敗</span>{% elif b.total %}<span class="badge{{ ' ok' if b.checked == b.total }}">{{ b.checked }}/{{ b.total }}</span>{% endif %}</a>
+{% endfor %}
+</div>
 <a href="{{ url_for('errors') }}"{% if request.endpoint == 'errors' %} aria-current="page"{% endif %}>錯誤</a>
 {{ post(token, url_for('logout'), '登出', 'plain') }}
 </nav></header>

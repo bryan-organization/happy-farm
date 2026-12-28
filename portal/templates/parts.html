@@ -46,12 +46,12 @@
 {% endmacro %}
 
 {% macro error_list(errors) %}
-<ul class="list card">
+<ul class="list card errors">
 {% for e in errors %}
-<li><a href="{{ url_for('task_error', task_run=e.id) if e.kind == 'task' else url_for('run_error', run_id=e.id) }}">
-<span>{{ e.bot }}：{{ e.title }}{% if e.attempt > 1 %}（第 {{ e.attempt }} 次）{% endif %}
-<small class="block">{{ e.reason }}{% if e.gone %}（報告過咗 30 日，已經刪除）{% endif %}</small></span>
-<small>{{ e.when | clock }}</small></a></li>
+<li><a class="result" href="{{ url_for('task_error', task_run=e.id) if e.kind == 'task' else url_for('run_error', run_id=e.id) }}">
+<span class="what">{{ e.bot }}：{{ e.title }}{% if e.attempt > 1 %}（第 {{ e.attempt }} 次）{% endif %}</span>
+<small class="about">{{ e.reason }}{% if e.gone %}（報告過咗 30 日，已經刪除）{% endif %}</small>
+<span class="right"><small>{{ e.when | clock }}</small></span></a></li>
 {% endfor %}
 </ul>
 {% endmacro %}
