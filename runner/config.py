@@ -38,6 +38,7 @@ class Bot:
     tasks: list[Task]
     daily_time: time | None = None  # when the scheduler starts it, None = never
     home_step: str = ""             # the step that brings the game back to its home page
+    status: dict = field(default_factory=dict)  # where to read what the player has, see status.py
 
     def task(self, name: str) -> Task:
         return next(t for t in self.tasks if t.name == name)
@@ -82,6 +83,8 @@ def load_bot(bot_id: str, root: Path = ROOT, path: Path | None = None) -> Bot:
     known = {t["name"]: t for t in interface["task"]}
     checks_path = repo / "assets" / "checks.json"
     checks = json.loads(checks_path.read_text(encoding="utf-8-sig")) if checks_path.is_file() else {}
+    status_path = repo / "assets" / "status.json"
+    status = json.loads(status_path.read_text(encoding="utf-8-sig")) if status_path.is_file() else {}
 
     tasks = []
     for item in raw["task"]:
@@ -110,4 +113,4 @@ def load_bot(bot_id: str, root: Path = ROOT, path: Path | None = None) -> Bot:
         raise ConfigError('[schedule] needs daily_time = "HH:MM"')
     return Bot(bot_id, raw["name"], repo, raw["package"], resources, emulator.get("index", 0),
                emulator.get("stop_packages", []), raw["start_task"], raw["end_task"],
-               raw.get("retries", 1), tasks, daily, raw.get("home_step", ""))
+               raw.get("retries", 1), tasks, daily, raw.get("home_step", ""), status)

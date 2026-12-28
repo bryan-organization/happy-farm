@@ -178,6 +178,37 @@ class ProgressTest(Pages):
             self.assertEqual("aria-current" in menu, path.startswith(("/bots/t", "/blue-archive")), path)
         self.assertNotIn('id="menu"', self.app.test_client().get("/login").text)
 
+    def has(self, when, bot="t", **found):
+        self.records.add_status(bot, {name.replace("_", " "): value for name, value in found.items()})
+        self.records.db.execute("update status set created=? where id=(select max(id) from status)", (when,))
+
+    def test_what_the_player_has_and_when_it_was_read(self):
+        self.assertIn("未拎過", self.web.get("/bots/t").text)
+        until = f"{datetime.now() + timedelta(days=9):%Y-%m-%d}"
+        self.has("2026-01-01 08:00:00", 錢={"value": 5000}, 石={"value": 1})
+        self.has("2026-01-02 08:00:00", 石={"value": 390241}, AP={"value": 3, "max": 240},
+                 活動代幣_1={"value": 20, "need": 80, "until": until}, 活動代幣_2={"value": 90, "need": 80, "until": until},
+                 活動代幣_3={"value": 0, "need": 0, "until": until}, 活動代幣_4={"value": 7, "until": until})
+        for page in ("/", "/bots/t"):
+            text = re.sub(r"<[^>]+>|\s+", "", self.web.get(page).text)
+            for part in ("石390,241", "錢5,000（01-0108:00）", "AP3/240", "20/80", "90/80夠換", "0換晒", "7需要幾多讀唔到",
+                         "01-0208:00喺遊戲入面拎"):
+                self.assertIn(part, text)
+        self.has("2026-01-03 08:00:00", bot="blue_archive", 石={"value": 153069})
+        self.assertIn("153,069", self.web.get("/blue-archive").text)
+
+    def test_tokens_of_an_old_event_are_gone(self):
+        def tokens():
+            return [(i["name"], i["value"]) for i in data.status_view(self.records, "t")["tokens"]]
+        self.has("2026-01-01 08:00:00", 活動代幣_1={"value": 1}, 活動代幣_2={"value": 2})
+        self.has("2026-01-02 08:00:00", 活動代幣_1={"value": 3})
+        self.assertEqual(tokens(), [("活動代幣 1", 3)])
+        self.has("2026-01-03 08:00:00", 活動代幣={"value": None})
+        self.assertEqual(tokens(), [("活動代幣", None)])
+        self.assertIn("活動代幣：而家冇", self.web.get("/").text)
+        self.has("2026-01-04 08:00:00", 活動代幣={"value": 5, "need": 9, "until": "2026-01-05"})
+        self.assertEqual(tokens(), [])
+
     def test_stopped_by_the_user_is_not_a_failure(self):
         self.run_of(("start", True))
         run_id = self.records.start_run("t")

@@ -29,6 +29,8 @@ create table if not exists request (
 create table if not exists ba_check (
     id integer primary key, created text not null, task text not null, state text not null,
     evidence text not null default '', picture text not null default '');
+create table if not exists status (
+    id integer primary key, created text not null, bot text not null, found text not null);
 create table if not exists state (key text primary key, value text not null, updated text not null);
 """
 # run.status: running, ok, failed (some tasks), error (could not go on), stopped (killed or Ctrl+C),
@@ -41,6 +43,7 @@ create table if not exists state (key text primary key, value text not null, upd
 # request: what the portal asks the scheduler to do. target is a bot id, blue_archive or scheduler, action is run, start or stop,
 #   tasks is empty for a full run. status: waiting, done, refused.
 # ba_check: what the game showed after the Blue Archive bot was done, see ba_check.py. state: done, left, unknown.
+# status: what the player had then, as json, see status.py. A name that is missing could not be read that time.
 # state: what the scheduler tells the portal, see scheduler/core.py, and what the portal keeps open, see portal/programs.py.
 
 
@@ -147,6 +150,19 @@ class Records:
         """The newest check of each task."""
         return {r["task"]: r for r in self.db.execute("select * from ba_check where created>=? order by id",
                                                       (since.isoformat(sep=" ", timespec="seconds"),))}
+
+    def add_status(self, bot_id: str, found: dict[str, dict]) -> None:
+        if found:
+            self.db.execute("insert into status (created, bot, found) values (?,?,?)",
+                            (now(), bot_id, json.dumps(found, ensure_ascii=False)))
+
+    def newest_status(self, bot_id: str) -> dict[str, dict]:
+        """The newest reading of each number, with when that was."""
+        found: dict[str, dict] = {}
+        for row in self.db.execute("select * from status where bot=? order by id desc limit 60", (bot_id,)):
+            for name, value in json.loads(row["found"]).items():
+                found.setdefault(name, {**value, "when": row["created"]})
+        return found
 
     def last_run(self, bot_id: str, full_only: bool = False):
         run = self.db.execute("select * from run where bot=? and is_full>=? order by id desc limit 1",

@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "parts.html" import program, task_badge, today, ba_buttons %}
+{% from "parts.html" import program, task_badge, today, ba_buttons, has %}
 {% block title %}Blue Archive · Happy Farm{% endblock %}
 {% block body %}
 <p class="up"><a href="{{ url_for('overview') }}">← 總覽</a></p>
@@ -13,6 +13,7 @@
 {{ ba_buttons(token, ba) }}
 <a class="button" href="{{ link }}">佢自己個 portal</a>
 </div>
+<section class="card">{{ has(ba.has) }}</section>
 <h2 class="apart">今日 <small>由 {{ ba.since | clock }} 計起</small></h2>
 {{ today(ba, STATUS) }}
 <p><small>佢做完一輪之後，Happy Farm 會入遊戲逐頁睇，見到證據先至係「已驗收」。撳證據可以睇返嗰頁。英文係佢 log 原文。</small></p>

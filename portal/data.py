@@ -33,6 +33,8 @@ BA_NAMES = {"Restart": "開遊戲", "Cafe": "咖啡廳", "StudentSchedule": "學
             "DailyHardStage": "每日困難關卡", "Bounty": "懸賞通緝", "Scrimmage": "學園交流會", "TacticalChallenge": "戰術對抗賽",
             "Maneuver": "合同火力演習", "Attendance": "出席簿", "EventMission": "活動每日任務", "EventStage": "活動關卡",
             "GrandAssault": "大決戰", "Mission": "每日任務獎勵", "ClearAP": "清體力", "FreePackage": "免費禮包", "DataUpdate": "更新資料"}
+EVENT_TOKEN = "活動代幣"  # how these names begin, see assets/status.json of the bots and tasks/status.py of Blue Archive
+STATUS_ORDER = ["石", "錢", "AP"]
 # In one list of today, what needs a look comes first
 ORDER = {"failed": 0, "late": 1, "cancelled": 1, "running": 2, "again": 3, "waiting": 3, "none": 4, "unchecked": 6, "ok": 8}
 
@@ -54,6 +56,23 @@ def task_status(row) -> str:
     return "unchecked" if row["status"] == "ok" and row["checked"] != DONE else row["status"]
 
 
+def status_view(records: Records, bot_id: str) -> dict:
+    """What the player has, with the time of the newest reading. Something that could not be read then has its own,
+    older time. Event tokens are read together, so only the newest ones belong to the event of now."""
+    today, found = f"{datetime.now():%Y-%m-%d}", records.newest_status(bot_id)
+    event = max((v["when"] for name, v in found.items() if name.startswith(EVENT_TOKEN)), default="")
+    items = [{"max": None, "need": None, "until": "", **value, "name": name} for name, value in found.items()
+             if not name.startswith(EVENT_TOKEN) or (value["when"] == event and value.get("until", today) >= today)]
+    items.sort(key=lambda i: (STATUS_ORDER.index(i["name"]) if i["name"] in STATUS_ORDER else len(STATUS_ORDER),
+                              i["name"].startswith(EVENT_TOKEN)))
+    when = max((i["when"] for i in items), default="")
+    for item in items:
+        item["old"] = item["when"] != when
+        item["enough"] = item["need"] is not None and item["value"] >= item["need"]
+    return {"when": when, "numbers": [i for i in items if not i["name"].startswith(EVENT_TOKEN)],
+            "tokens": [i for i in items if i["name"].startswith(EVENT_TOKEN)]}
+
+
 def by_need(tasks: list[dict]) -> list[dict]:
     return sorted(tasks, key=lambda t: ORDER[t["status"]] - bool(t.get("notes")))
 
@@ -73,7 +92,8 @@ def refused(records: Records, target: str) -> str:
 
 def bot_view(root: Path, records: Records, bot_id: str) -> dict:
     now = datetime.now()
-    view = {"id": bot_id, "name": bot_id, "problem": "", "tasks": [], "refused": refused(records, bot_id)}
+    view = {"id": bot_id, "name": bot_id, "problem": "", "tasks": [], "refused": refused(records, bot_id),
+            "has": status_view(records, bot_id)}
     try:
         bot = load_bot(bot_id, root)
     except (ConfigError, KeyError, ValueError, OSError) as error:
@@ -232,7 +252,7 @@ def blue_archive_view(records: Records, ba: BlueArchive, program: str = "") -> d
     else:
         text = f"等緊下個任務 {groups['waiting'][0]['next_run'][:16]}" if groups["waiting"] else "冇嘢做"
     return {**blue_archive_today(root, groups, on, now, records.ba_checks), "state": state, "text": text, "on": on, "asked": bool(asked), "groups": groups, "borrowed": borrowed,
-            "refused": refused(records, BLUE_ARCHIVE)}
+            "refused": refused(records, BLUE_ARCHIVE), "has": status_view(records, BLUE_ARCHIVE)}
 
 
 PROGRAM = {ON: ("running", "開緊"), OPENING: ("waiting", "啟動緊"), CLOSING: ("waiting", "閂緊"), OFF: ("idle", "閂咗"),

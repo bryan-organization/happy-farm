@@ -19,7 +19,7 @@ from .records import Records
 log = logging.getLogger("runner")
 
 REPO = ROOT.parent / "blue-archive-bot"
-LIMIT_SECONDS = 600
+LIMIT_SECONDS = 900
 
 
 def command(folder: Path) -> list[str]:
@@ -39,6 +39,16 @@ def judge_all(results: dict) -> dict[str, tuple[str, str]]:
                 evidence += f"（讀少咗 {missing}）"
         found[task] = state, evidence
     return found
+
+
+def _keep_status(records: Records, path: Path) -> None:
+    """What the player has, read after the checks. It is only extra, so the checks count without it."""
+    try:
+        found = json.loads(path.read_text(encoding="utf-8"))
+        records.add_status(blue_archive.ID, {name: dict(value) for name, value in found.items()})
+        log.info("Blue Archive: the player has %s", found)
+    except (OSError, ValueError, TypeError, AttributeError) as error:
+        log.warning("Blue Archive: what the player has could not be read: %s: %s", type(error).__name__, error)
 
 
 def check(records: Records, should_stop=lambda: False, command=command) -> bool:
@@ -62,7 +72,7 @@ def check(records: Records, should_stop=lambda: False, command=command) -> bool:
                         return False
                     if time.monotonic() > deadline:
                         log.error("The check of Blue Archive hangs, stopping it. Log: %s", folder / "log.txt")
-                        return False
+                        break  # it may have written its results before that
                     time.sleep(0.5)
             finally:
                 if process.poll() is None:
@@ -73,6 +83,7 @@ def check(records: Records, should_stop=lambda: False, command=command) -> bool:
             picture = results[task].get("picture")
             records.add_ba_check(task, state, evidence, str(folder / picture) if picture else "")
             log.info("Blue Archive %s: %s, %s", task, state, evidence)
+        _keep_status(records, folder / "status.json")
         return True
     except (OSError, ValueError, AttributeError) as error:
         log.error("Blue Archive could not be checked: %s: %s. Log: %s", type(error).__name__, error, folder / "log.txt")

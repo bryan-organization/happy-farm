@@ -2,6 +2,7 @@
 python -m runner bd2 --only PVP 郵件   do these tasks only (the game must be open)
 python -m runner bd2 --check     check settings and the bot's files, no emulator
 python -m runner bd2 --verify    look in the game at what was done today, without doing any task
+python -m runner bd2 --status    read in the game what the player has, without doing any task
 python -m runner bd2 --last      show the result of the last run"""
 import argparse
 import logging
@@ -50,6 +51,7 @@ def main() -> int:
     parser.add_argument("--only", nargs="+", metavar="TASK")
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--verify", action="store_true")
+    parser.add_argument("--status", action="store_true")
     parser.add_argument("--last", action="store_true")
     parser.add_argument("--file", type=Path, help="with --check: check this settings file instead of the saved one")
     args = parser.parse_args()
@@ -82,11 +84,16 @@ def main() -> int:
         return 2 if problems else 0
 
     from .emulator import EmulatorError
-    from .farm import Busy, run_bot, verify_bot
+    from .farm import Busy, run_bot, status_bot, verify_bot
     set_up_log(args.bot)
     log = logging.getLogger("runner")
-    log.info("%s: %s%d tasks", bot.name, "only a check of " if args.verify else "", len(tasks))
+    if args.status:
+        log.info("%s: only reading what the player has", bot.name)
+    else:
+        log.info("%s: %s%d tasks", bot.name, "only a check of " if args.verify else "", len(tasks))
     try:
+        if args.status:
+            return 0 if status_bot(bot, FOLDER) else 1
         if args.verify:
             now = datetime.now()
             begun = datetime.combine(now.date(), bot.daily_time or clock_time())

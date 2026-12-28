@@ -99,6 +99,7 @@ def create_app(root: Path, folder: Path, config: dict, keeper: Keeper, ba: data.
         when = datetime.fromisoformat(str(text))
         return f"{when:%H:%M}" if when.date() == datetime.now().date() else f"{when:%m-%d %H:%M}"
 
+    app.template_filter("amount")("{:,}".format)
     app.template_filter("task_status")(data.task_status)
 
     @app.template_filter("length_of_time")

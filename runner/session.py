@@ -16,7 +16,7 @@ from maa.resource import Resource
 from maa.tasker import Tasker
 from maa.toolkit import Toolkit
 
-from . import check
+from . import check, status
 from .config import Bot, Task
 
 log = logging.getLogger("runner")
@@ -110,6 +110,7 @@ def check_references(bot: Bot, resource: Resource) -> list[str]:
             names += [node] + ([following] if isinstance(following, str) else following)
         names += check.steps_of(task.check)
         problems += [f"{task.name}: the bot has no step {n}" for n in names if re.sub(r"^\[.*?\]", "", n) not in nodes]
+    problems += [f"status.json: the bot has no step {n}" for n in status.steps_of(bot.status) if n not in nodes]
     return problems
 
 
@@ -244,6 +245,12 @@ class Session:
                 pass
             time.sleep(0.5)
         return None
+
+    def swipe(self, x1: int, y1: int, x2: int, y2: int) -> None:
+        if self.should_stop():
+            raise Stopped
+        self.controller.post_swipe(x1, y1, x2, y2, 800).wait()
+        time.sleep(1.5)  # until the list stands still
 
     def read_screen(self, image) -> list[tuple[tuple, str, float]]:
         """All text on the screen: (box, text, score)."""

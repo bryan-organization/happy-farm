@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "parts.html" import badge, task_badge, scheduler_off, run_or_stop, task_link %}
+{% from "parts.html" import badge, task_badge, scheduler_off, run_or_stop, task_link, has %}
 {% block title %}{{ bot.name }} · Happy Farm{% endblock %}
 {% block body %}
 <p class="up"><a href="{{ url_for('overview') }}">← 總覽</a></p>
@@ -13,6 +13,7 @@
 {{ run_or_stop(token, bot, alive) }}
 <a class="button" href="{{ url_for('bot_settings', bot_id=bot.id) }}">設定</a>
 </div>
+<section class="card">{{ has(bot.has) }}</section>
 <h2 class="apart">今日 <small>由 {{ bot.since | clock }} 計起，行完 {{ bot.ok }} / {{ bot.total }}，已驗收 {{ bot.checked }}</small></h2>
 <ul class="list card">
 {% for t in bot.tasks %}{% set link = task_link(t) | trim if t.row else '' %}

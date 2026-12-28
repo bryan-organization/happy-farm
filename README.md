@@ -24,6 +24,7 @@ python -m venv .venv
 .venv/Scripts/python -m runner bd2 --check            # check the settings, no emulator needed
 .venv/Scripts/python -m runner bd2 --check --file x.toml   # check other settings before saving them
 .venv/Scripts/python -m runner bd2 --verify           # look in the game at what was done today, does no task
+.venv/Scripts/python -m runner bd2 --status           # read stones, money and event tokens in the game, does no task
 .venv/Scripts/python -m runner bd2 --last             # result of the last run
 .venv/Scripts/python -m unittest discover tests
 ```
@@ -41,6 +42,10 @@ python -m venv .venv
   anything else, such as a page that did not open (未驗收). Only what was seen counts as done. Tasks that must not be done
   twice are judged by what the bot itself saw (`seen`, `less`), so `--verify` cannot check those afterwards. `--verify`
   opens the game, writes what it finds to today's results, closes the game, and tries nothing again.
+- What the player has (stones, money, AP, tickets, event tokens held and needed) is read once after all tasks, before the
+  game is closed, and shown in the portal with that time. Where to look is in the bot's repo, `assets/status.json`;
+  `runner/status.py` reads it. Blue Archive's own `tasks/status.py` does it after its checks. A number that cannot be
+  read keeps its older value and time, and never makes a run fail.
 - **History**: `records/runs.db` (SQLite), log in `records/<name>.log`. Nothing in `records/` goes to git.
 - **Exit code**: 0 all tasks ok, 1 some failed, 2 could not run, 3 stopped from the portal.
 - It does not start while the Blue Archive bot is running, because both use MuMu instance 0. Between tasks it checks again

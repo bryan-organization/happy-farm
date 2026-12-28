@@ -4,7 +4,7 @@ import msvcrt
 from datetime import datetime
 from pathlib import Path
 
-from . import blue_archive, check
+from . import blue_archive, check, status
 from .config import Bot, Task
 from .emulator import EmulatorError, MuMu
 from .records import Records
@@ -113,9 +113,28 @@ class Farm:
                 if task.name == start:
                     log.error("The game does not start, so the other tasks are skipped")
                     break
+        else:
+            if any(t.name == end for t in tasks):
+                look_at_status(self.bot, self.records, self.session)
         if any(t.name == end for t in tasks) and not self.attempt(run_id, self.bot.task(end), 1):
             failed.append(end)
         return failed
+
+
+def look_at_status(bot: Bot, records: Records, session) -> dict:
+    """Only extra information, so a problem here never fails a run."""
+    if not bot.status:
+        return {}
+    try:
+        found = status.collect(session, bot.status)
+    except Stopped:
+        raise
+    except Exception:
+        log.exception("Could not read what the player has, going on")
+        return {}
+    records.add_status(bot.id, found)
+    log.info("What the player has: %s", found)
+    return found
 
 
 def verify(bot: Bot, tasks: list[Task], records: Records, session, since: datetime) -> dict[str, str]:
@@ -143,7 +162,15 @@ def verify(bot: Bot, tasks: list[Task], records: Records, session, since: dateti
 
 
 def verify_bot(bot: Bot, tasks: list[Task], folder: Path, since: datetime) -> dict[str, str]:
-    """Opens the game only for the check, and closes it again. This is no run, so it does not count as one."""
+    return _only_look(bot, tasks, folder, lambda records, session: verify(bot, tasks, records, session, since))
+
+
+def status_bot(bot: Bot, folder: Path) -> dict:
+    return _only_look(bot, [], folder, lambda records, session: look_at_status(bot, records, session))
+
+
+def _only_look(bot: Bot, tasks: list[Task], folder: Path, look):
+    """Opens the game only for that, and closes it again. This is no run, so it does not count as one."""
     lock = emulator_lock(folder, bot.emulator_index)
     try:
         check_blue_archive(bot)
@@ -158,7 +185,7 @@ def verify_bot(bot: Bot, tasks: list[Task], folder: Path, since: datetime) -> di
         try:
             if not session.run(start).ok:
                 raise SessionError("The game does not start")
-            return verify(bot, tasks, records, session, since)
+            return look(records, session)
         finally:
             emulator.stop_package(bot.package)
     finally:

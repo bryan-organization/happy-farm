@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "parts.html" import program, run_or_stop, error_list, task_badge, today, task_link, ba_buttons, scheduler_off %}
+{% from "parts.html" import program, run_or_stop, error_list, task_badge, today, task_link, ba_buttons, scheduler_off, has %}
 {% block body %}
 <h1>總覽</h1>
 <div id="live">
@@ -8,7 +8,7 @@
 {{ program(token, programs.scheduler, 'Scheduler', '到時間自動做任務') }}
 {{ program(token, programs.blue_archive, 'Blue Archive 程式', '佢自己個 portal，開咗唔等於開始做任務') }}
 </section>
-<h2 class="apart">今日進度</h2>
+<h2 class="apart">各遊戲</h2>
 <p><small>「已驗收」即係做完之後，喺遊戲入面見到證據。「未驗收」即係 bot 行完成個流程，但未見到證據，可以撳入去睇畫面。</small></p>
 <div class="bots">
 {% for bot in bots %}
@@ -18,6 +18,7 @@
 <span class="state {{ bot.state }}">{{ bot.text }}</span>
 </div>
 {% if bot.problem %}<p class="bad-text">{{ bot.problem }}</p>{% else %}
+{{ has(bot.has) }}
 {{ today(bot, STATUS) }}
 <ul class="tasks">
 {% for t in bot.today %}{% set link = task_link(t) | trim if t.row else '' %}
@@ -37,6 +38,7 @@
 <h2><a href="{{ url_for('blue_archive') }}">Blue Archive</a></h2>
 <span class="state {{ 'running' if ba.on else 'idle' }}">{{ ba.text }}</span>
 </div>
+{{ has(ba.has) }}
 {{ today(ba, STATUS) }}
 <ul class="tasks">
 {% for t in ba.today %}

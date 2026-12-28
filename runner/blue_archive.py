@@ -8,6 +8,7 @@ from . import ba_log
 URL = os.environ.get("BLUE_ARCHIVE_URL", "http://127.0.0.1:23467")  # another address only for tests
 EMULATOR = 0
 PACKAGE = "com.YostarJP.BlueArchive"
+ID = "blue_archive"  # in the records, where the others have the name of their file in bots/
 
 CLOSED = "closed"    # the portal does not answer, so the bot is not running either
 STOPPED = "stopped"  # the portal is open, the bot is off

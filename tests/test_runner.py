@@ -18,7 +18,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 os.environ["BLUE_ARCHIVE_URL"] = "http://127.0.0.1:1"  # never the real bot
-from runner import ba_check, blue_archive, check  # noqa: E402
+from runner import ba_check, blue_archive, check, status  # noqa: E402
 from runner.config import ConfigError, load_bot  # noqa: E402
 from runner import farm as farm_module  # noqa: E402
 from runner.farm import Busy, Farm, Lock, emulator_in_use  # noqa: E402
@@ -207,6 +207,23 @@ class BlueArchiveCheckTest(Base):
         self.assertEqual((found["Left"][1], found["Nothing"][1], found["Error"][2]), ("t 3/5", "入唔到嗰頁", ""))
         self.assertTrue(found["Done"][2].endswith("a.jpg"))
 
+    def test_keeps_what_the_player_has(self):
+        for number, (text, found) in enumerate((('{"石": {"value": 5}}', {"石": 5}), ("[", {}), ("[1]", {}), ('{"石": 5}', {}))):
+            with self.subTest(text):
+                files = {"result": "{}", "status": text}
+                ok, _ = self.go("import sys, pathlib\nfor n, t in " + ascii(files) + ".items(): pathlib.Path(sys.argv[1], n + '.json').write_text(t, encoding='utf-8')")
+                records = Records(self.root / "records")
+                self.addCleanup(records.db.close)
+                self.assertTrue(ok)
+                self.assertEqual({n: v["value"] for n, v in records.newest_status("blue_archive").items()}, found)
+                records.db.execute("delete from status")
+                time.sleep(1.1)
+
+    def test_results_before_a_hang_count(self):
+        code = "import sys, pathlib, time; pathlib.Path(sys.argv[1], 'result.json').write_text('{\"A\": {}}'); time.sleep(60)"
+        with mock.patch.object(ba_check, "LIMIT_SECONDS", 2):
+            self.assertEqual(self.go(code), (True, {"A": ("unknown", "入唔到嗰頁", "")}))
+
     def test_no_result_changes_nothing(self):
         for code in ("raise SystemExit(1)", "import sys, pathlib; pathlib.Path(sys.argv[1], 'result.json').write_text('[')",
                      "import sys, pathlib; pathlib.Path(sys.argv[1], 'result.json').write_text('[]')"):
@@ -217,6 +234,93 @@ class BlueArchiveCheckTest(Base):
         begun = time.monotonic()
         self.assertEqual(self.go("import time; time.sleep(60)", lambda: True), (False, {}))
         self.assertLess(time.monotonic() - begun, 10)
+
+
+SHOP = {"list": [0, 100, 300, 300], "swipe": [150, 300, 150, 200], "limited": "限|\\d/\\d", "price": [-20, 10, 40, 40],
+        "left": r"(?P<again>\d+)次(?P<bought>\d+)/(?P<limit>\d+)$",
+        "other_money": {"width": 20, "lower": [0, 0, 200], "upper": [50, 50, 255], "count": 40}}
+
+
+class Shop:
+    """A session on a list of items: (y in the list, x, limit text, price text, costs stones). It shows 300 of its pixels."""
+    home_step = ""
+
+    def __init__(self, items, length=700, misread=None):
+        self.items, self.length, self.at, self.reads, self.misread = items, length, 0, 0, misread or {}
+        self.wall = np.random.default_rng(1).integers(0, 90, (length // 10, 30, 3), dtype=np.uint8).repeat(10, 0).repeat(10, 1)
+        for y, x, _, _, stones in items:
+            if stones:
+                self.wall[y + 15:y + 35, x - 35:x - 15] = (255, 20, 20)  # BGR
+
+    def screenshot(self):
+        image = np.zeros((450, 300, 3), dtype=np.uint8)
+        image[100:400] = self.wall[self.at:self.at + 300]
+        return image
+
+    def swipe(self, x1, y1, x2, y2):
+        self.at = min(max(self.at + (y1 - y2) * 3 // 2, 0), self.length - 300)
+
+    def read_screen(self, image):
+        self.reads += 1
+        found = []
+        for y, x, limit, price, _ in self.items:
+            limit = self.misread.get((self.reads, limit), limit)
+            found += [((left, top - 8, width, 16), part, 1.0) for left, top, width, part in
+                      ((x - 50, y - self.at + 100, 100, limit), (x - 15, y - self.at + 125, 30, price)) if 100 <= top <= 400]
+        return found
+
+
+class StatusTest(Base):
+    ITEMS = [(40, 80, "限2次0/2", "1,000", False), (40, 220, "限5次5/5", "300", False), (200, 80, "限3次1/3", "50", False),
+             (200, 220, "限9次0/9", "400", True), (420, 80, "限45次5/45", "100", False), (420, 220, "", "10", False),
+             (640, 80, "限1次0/1", "7", False)]
+
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.object(status.time, "sleep")
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_numbers(self):
+        for text, found in (("390,241", {"value": 390241}), ("42,410 +", {"value": 42410}), ("29/100", {"value": 29, "max": 100}),
+                            ("0", {"value": 0}), ("1.998,920", {"value": 1998920}), ("129", {"value": 129}), ("39,24", {}),
+                            ("390,2411", {}), ("007", {}), ("yes", {}), ("", {})):
+            self.assertEqual(status.number(text), found, text)
+
+    def test_last_day(self):
+        for text, day in (("交換期間：2027/01/0610:59まで", "2027-01-06"), ("活動剩餘16日", "2027-01-13"), ("2027/13/01", ""), ("", "")):
+            self.assertEqual(status.last_day(text, datetime(2026, 12, 28).date()), day)
+
+    def test_cost_of_what_is_left(self):
+        """Neither what is sold out, nor without a limit, nor for stones."""
+        self.assertEqual(status.shop_cost(Shop(self.ITEMS), SHOP), 2000 + 100 + 4000 + 7)
+
+    def test_misread_once_is_no_problem_but_always_is(self):
+        shop = Shop(self.ITEMS, misread={(1, "限3次1/3"): "限3次1/8"})
+        self.assertEqual(status.shop_cost(shop, SHOP), 6107)
+        broken = [(40, 80, "限2次0/7", "1,000", False), *self.ITEMS[1:]]
+        self.assertIsNone(status.shop_cost(Shop(broken), SHOP))
+        self.assertIsNone(status.shop_cost(Shop([]), SHOP))
+
+    def test_reads_pages(self):
+        rule = {"pages": [{"entry": "Home", "page": "Title", "read": {"石": "Stones", "AP": "Ap"}},
+                          {"entry": "Event", "page": "Shop", "none": "NoEvent", "read": {"活動代幣": "Token"}}]}
+        for readings, found in (
+                ({"Title": "t", "Stones": "5,000", "Ap": "3/9"}, {"石": {"value": 5000}, "AP": {"value": 3, "max": 9}}),
+                ({"Title": "t", "Stones": ["5,000", "8,000", "8,000"], "Ap": ["1/9", "2/9", "1/9", "2/9"]}, {"石": {"value": 8000}}),
+                ({"Title": None, "Stones": "5,000", "Ap": "3/9"}, {}),
+                ({"Title": None, "Shop": None, "NoEvent": "x"}, {"活動代幣": {"value": None}}),
+                ({"Title": None, "Shop": "x", "Token": "20"}, {"活動代幣": {"value": 20}})):
+            readings = {"Title": None, "Stones": None, "Ap": None, "Shop": None, "NoEvent": None, "Token": None, **readings}
+            self.assertEqual(status.collect(Game(**readings), rule), found)
+
+    def test_newest_of_each_number(self):
+        records = Records(self.root / "records")
+        self.addCleanup(records.db.close)
+        for found in ({"石": {"value": 1}, "錢": {"value": 2}}, {"石": {"value": 3}}, {}):
+            records.add_status("t", found)
+        self.assertEqual({n: v["value"] for n, v in records.newest_status("t").items()}, {"石": 3, "錢": 2})
+        self.assertEqual(records.newest_status("u"), {})
 
 
 OCR_MODEL = Path(__file__).resolve().parents[2] / "brown-dust-2-bot" / "assets" / "resource" / "model" / "ocr"
@@ -396,6 +500,17 @@ class FarmTest(Base):
                 if not failed:
                     self.assertEqual((rows[1]["checked"], rows[1]["evidence"]), ("done", "tickets"))
                     self.assertTrue((Path(rows[1]["proof_dir"]) / "check.jpg").is_file())
+
+    def test_reads_what_the_player_has_before_the_game_is_closed(self):
+        (self.root / "bot" / "assets" / "status.json").write_text('{"pages": []}', encoding="utf-8")
+        seen = []
+        for problem, failed in (({"return_value": {"石": {"value": 5}}}, {}), ({"side_effect": ValueError}, {}),
+                                ({"return_value": {}}, {"start": [False, False]})):
+            with mock.patch.object(farm_module.status, "collect", **problem) as collect:
+                collect.side_effect = collect.side_effect or (lambda session, rule: seen.append(list(session.calls)) or {"石": {"value": 5}})
+                session, names, _ = self.go(**failed)
+            self.assertEqual((names, session.calls[-1], collect.called), (list(failed), "end", not failed))
+        self.assertEqual(seen, [["start", "hunt", "mail"]])
 
     def test_verify_changes_the_results_of_today(self):
         records = Records(self.root / "records")

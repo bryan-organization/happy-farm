@@ -26,6 +26,23 @@
 <progress class="{{ 'good' if p.checked == p.total else '' }}" max="{{ p.total or 1 }}" value="{{ p.ok }}" aria-label="今日進度"></progress>
 {% endmacro %}
 
+{% macro old(i) %}{% if i.old %} <small>（{{ i.when | clock }}）</small>{% endif %}{% endmacro %}
+
+{% macro has(h) %}
+<div class="has">
+{% if h.when %}
+<dl>{% for i in h.numbers %}<div><dt>{{ i.name }}</dt><dd>{{ i.value | amount }}{% if i.max is not none %} / {{ i.max | amount }}{% endif %}{{ old(i) }}</dd></div>{% endfor %}</dl>
+{% for i in h.tokens %}
+{% if i.value is none %}<p>{{ i.name }}：而家冇{{ old(i) }}</p>
+{% else %}<div class="token"><span>{{ i.name }}{% if i.until %} <small>到 {{ i.until[5:] }}</small>{% endif %}</span>
+<span{% if i.enough %} class="good-text"{% endif %}>{{ i.value | amount }}{% if i.need %} / {{ i.need | amount }}{% if i.enough %} 夠換{% endif %}{% elif i.need == 0 %} 換晒{% else %} <small>需要幾多讀唔到</small>{% endif %}{{ old(i) }}</span>
+{% if i.need %}<progress{% if i.enough %} class="good"{% endif %} max="{{ i.need }}" value="{{ [i.value, i.need] | min }}" aria-label="{{ i.name }}"></progress>{% endif %}</div>{% endif %}
+{% endfor %}
+<small class="block">{{ h.when | clock }} 喺遊戲入面拎</small>
+{% else %}<small class="block">石、錢、活動代幣：未拎過，下次做完每日任務就會有。</small>{% endif %}
+</div>
+{% endmacro %}
+
 {% macro task_link(t) %}
 {% if t.row.error_dir %}{{ url_for('task_error', task_run=t.row.id) }}{% elif t.row.proof_dir %}{{ url_for('task_proof', task_run=t.row.id) }}{% endif %}
 {% endmacro %}

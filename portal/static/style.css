@@ -55,6 +55,15 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 .list li > a, .list li > div { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 48px; padding: 8px 16px; color: inherit; text-decoration: none; overflow-wrap: anywhere; }
 .list li > a:hover { background: var(--none-bg); }
 .right { flex: none; text-align: right; }
+/* What the player has: a number below its name, event tokens as a line with a bar */
+.has { margin: 8px 0 12px; }
+.has dl { display: flex; flex-wrap: wrap; gap: 6px 24px; margin: 0 0 8px; }
+.has dt { color: var(--soft); font-size: .85rem; }
+.has dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+.has dd small { font-weight: 400; }
+.token { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px; margin: 6px 0; font-variant-numeric: tabular-nums; }
+.good-text { color: var(--good); }
+.card > .has:only-child { margin: 0; }
 /* A task: its name, what is known about it below that, and time and state on the right */
 .list li > .result { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 12px; }
 .result .what, .result .about, .result .next { grid-column: 1; }
