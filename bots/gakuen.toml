@@ -66,6 +66,13 @@ name = "AP商店"             # 10 AP for each item
 "AP：再生成チケット" = "2 個"
 
 [[task]]
+name = "自動プロデュース"   # one produce, 15 AP. Takes about 40 minutes
+enabled = false             # tried live on 2026-12-25, the user has not asked for it every day
+limit_seconds = 4500
+[task.options]
+"プロデュース：AP 藥" = "先食 1 支"
+
+[[task]]
 name = "禮物"
 
 [[task]]
