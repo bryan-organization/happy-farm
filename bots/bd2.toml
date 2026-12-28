@@ -61,6 +61,12 @@ name = "每日結算"
 "火炬關卡難度" = "超困難"
 
 [[task]]
+name = "活動代幣"            # after the tasks that finish event missions
+
+[[task]]
+name = "活動小遊戲"          # plays with the tokens of 活動代幣
+
+[[task]]
 name = "通行證"
 
 [[task]]
