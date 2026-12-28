@@ -1,5 +1,5 @@
 """Looks in the game whether a task was really done. The bot knows where to look (assets/checks.json in its repo),
-this decides: only what the game shows counts, in two readings, and when in doubt nothing is claimed."""
+this decides: only what the game shows counts, in two readings in a row, and when in doubt nothing is claimed."""
 import re
 import time
 from dataclasses import dataclass, field
@@ -10,6 +10,7 @@ DONE, LEFT, UNKNOWN = "done", "left", "unknown"
 TIME_LIMIT = 150     # seconds to open the page
 HOME_LIMIT = 90
 BETWEEN_READINGS = 1.5
+MOST_READINGS = 4    # a text is misread now and then, so it goes on until two in a row agree
 # A step of the bot, but only to read: it looks for a moment and presses nothing
 ONLY_READ = {"action": "DoNothing", "next": [], "on_error": [], "timeout": 1000, "pre_delay": 0, "post_delay": 0,
              "pre_wait_freezes": 0, "post_wait_freezes": 0}
@@ -63,13 +64,15 @@ def _open_and_read(session, task: Task, rule: dict) -> Result:
     merge(override, rule.get("override", {}))
     if not session.run(Task(task.name, rule["entry"], override, TIME_LIMIT)).ok:
         return Result(UNKNOWN, "入唔到嗰頁")
-    readings = []
-    for _ in range(2):
+    readings, state = [], UNKNOWN
+    while state == UNKNOWN and len(readings) < MOST_READINGS:
         time.sleep(BETWEEN_READINGS)
         if not _read(session, task, rule["page"]):
             return Result(UNKNOWN, "唔係嗰頁", _shot(session))
         readings.append({name: _read(session, task, step) for name, step in rule["read"].items()})
-    return Result(judge(rule, task.options, readings), evidence_of(readings[-1]), _shot(session))
+        if len(readings) > 1:
+            state = judge(rule, task.options, readings[-2:])
+    return Result(state, evidence_of(readings[-1]), _shot(session))
 
 
 def evidence_of(reading: dict[str, str]) -> str:

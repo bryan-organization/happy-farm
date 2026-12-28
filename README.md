@@ -35,9 +35,9 @@ python -m venv .venv
 - **Proof**: of each task that went through, the last screens before it went back to the home page (`home_step` in the
   settings) are in `records/proof/`, also for 30 days.
 - **Check**: "ok" only means that all steps went through, so after that the runner looks in the game (`runner/check.py`).
-  Where to look and what means done is in the bot's repo, `assets/checks.json`; this repo opens that page, reads it twice
-  without pressing anything on it, and decides. *done*: every rule matches in both readings (已驗收 in the portal). *left*:
-  the game shows that something is left, so the task counts as failed, is tried once more, and gets a report. *unknown*:
+  Where to look and what means done is in the bot's repo, `assets/checks.json`; this repo opens that page, reads it
+  without pressing anything on it until two readings in a row agree (at most 4), and decides. *done*: every rule matches
+  in both (已驗收 in the portal). *left*: the game shows that something is left, so the task counts as failed, is tried once more, and gets a report. *unknown*:
   anything else, such as a page that did not open (未驗收). Only what was seen counts as done. Tasks that must not be done
   twice are judged by what the bot itself saw (`seen`, `less`), so `--verify` cannot check those afterwards. `--verify`
   opens the game, writes what it finds to today's results, closes the game, and tries nothing again.

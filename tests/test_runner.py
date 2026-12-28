@@ -149,7 +149,8 @@ class CheckTest(Base):
 
     def test_what_the_game_shows(self):
         for tickets, mark, state in (("0/40", None, "done"), ("10/40", None, "left"), ("0/40", "", "unknown"), (None, None, "unknown"),
-                                     (["0/40", "8/40"], None, "unknown"), (["8/40", "0/40"], None, "unknown"),
+                                     (["0/40", "8/40", "0/40", "8/40"], None, "unknown"), (["0/40", None, "0/40", None], None, "unknown"),
+                                     ([None, "0/40", "0/40"], None, "done"), (["0/40", "8/40", "8/40"], None, "left"),
                                      ("nonsense", None, "unknown")):
             game = Game(Title="t", Tickets=tickets, Mark=mark)
             self.assertEqual(self.check(game).state, state, (tickets, mark))
