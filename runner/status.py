@@ -135,9 +135,12 @@ def cells_of(texts: list, image, shop: dict) -> list[tuple[float, float, int | N
     for x, y, _, text in middle:
         if not re.search(shop["limited"], text) or not (left <= x <= left + width and top <= y <= top + height):
             continue
+        times = _times_left(text, shop["left"])
+        if times == 0:  # nothing left: the price can be gone, such as 購買完成
+            cells.append((x, y, 0))
+            continue
         prices = [(box, number(t)) for px, py, box, t in middle if dx1 <= px - x <= dx2 and dy1 <= py - y <= dy2]
         prices = [(box, found["value"]) for box, found in prices if "value" in found and "max" not in found]
-        times = _times_left(text, shop["left"])
         if times is None or len(prices) != 1:
             cells.append((x, y, None))
             continue

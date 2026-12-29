@@ -294,6 +294,9 @@ class StatusTest(Base):
     def test_cost_of_what_is_left(self):
         """Neither what is sold out, nor without a limit, nor for stones."""
         self.assertEqual(status.shop_cost(Shop(self.ITEMS), SHOP), 2000 + 100 + 4000 + 7)
+        # BrownDust2 shows no price any more when all are bought
+        sold = [(y, x, limit, "購買完成" if limit == "限5次5/5" else price, stones) for y, x, limit, price, stones in self.ITEMS]
+        self.assertEqual(status.shop_cost(Shop(sold), SHOP), 6107)
 
     def test_misread_once_is_no_problem_but_always_is(self):
         shop = Shop(self.ITEMS, misread={(1, "限3次1/3"): "限3次1/8"})
