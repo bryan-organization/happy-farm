@@ -60,7 +60,23 @@ name = "深淵討伐戦"
 enabled = false             # only open in some periods, not tried since the new version
 
 [[task]]
+name = "聖跡調査"           # skips the highest quest with three stars, five times a day: 75 stamina and 5 skip tickets
+
+[[task]]
+name = "神殿調査"           # the same
+
+[[task]]
+name = "騎士強化"           # for the daily mission "strengthen once": about 3,600 of the 700,000 fire spheres
+
+[[task]]
+name = "キャラバン"         # throws the dice of the day, normally two. Buys nothing with miles
+limit_seconds = 900         # with many dice saved up it goes on the next day
+
+[[task]]
 name = "任務獎勵"
+
+[[task]]
+name = "通行證獎勵"         # season pass: rewards of its missions and of the free row. Buys nothing
 
 [[task]]
 name = "郵件獎勵"           # stamina stays in the box, so that it is not wasted
