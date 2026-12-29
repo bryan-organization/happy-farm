@@ -25,7 +25,8 @@ class Result:
 
 def steps_of(rule: dict) -> list[str]:
     return [*([rule["entry"], rule["page"]] if "entry" in rule else []), *rule.get("override", {}),
-            *rule.get("read", {}).values(), *rule.get("seen", []), *rule.get("less", [])]
+            *rule.get("read", {}).values(), *rule.get("seen", []), *rule.get("less", []),
+            *filter(None, [rule.get("none")])]
 
 
 def check(session, task: Task, outcome) -> Result | None:
@@ -62,8 +63,11 @@ def _open_and_read(session, task: Task, rule: dict) -> Result:
     override: dict = {}
     merge(override, task.override)
     merge(override, rule.get("override", {}))
-    if not session.run(Task(task.name, rule["entry"], override, TIME_LIMIT)).ok:
+    opened = session.run(Task(task.name, rule["entry"], override, TIME_LIMIT))
+    if not opened.ok:
         return Result(UNKNOWN, "入唔到嗰頁")
+    if rule.get("none") in [s.node for s in opened.steps if s.ok]:  # such as an event, on a day without one
+        return Result(DONE, "而家冇開")
     readings, state = [], UNKNOWN
     while state == UNKNOWN and len(readings) < MOST_READINGS:
         time.sleep(BETWEEN_READINGS)

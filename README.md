@@ -7,7 +7,7 @@ Being rewritten in place. The old version is the git tag `v1`, and its files (`m
 
 | Part | Job | State |
 |---|---|---|
-| `runner/` | does the daily tasks of a MaaFramework bot and records the result | works for BrownDust2 |
+| `runner/` | does the daily tasks of a MaaFramework bot and records the result | works for BrownDust2, Gakuen, Princess Connect |
 | `scheduler/` | starts each bot at its daily time, shares the emulator with Blue Archive | works for BrownDust2 |
 | `portal/` | web page for progress, settings and errors of all bots | first version, see `v2.md` for the rest |
 
@@ -30,6 +30,8 @@ python -m venv .venv
 ```
 
 - **Settings**: `bots/<name>.toml`. Task order, on or off, options, time limits. What a task does is in the bot's own repo.
+- **VPN**: apps in `close_after` under `[emulator]` are closed after every run, however it ended, also when it failed, was
+  stopped or hung. Princess Connect connects a VPN in its first task; closing that app cuts it off for the next bot.
 - **Failure**: the task is stopped, the game is restarted, and the task is tried once more. Then the next task goes on.
 - **Report for an AI agent**: each failure gets a folder in `records/errors/` with screenshots and `report.md`. Paste `report.md`
   and attach `screen_at_failure.png`. Folders are removed after 30 days.
@@ -39,7 +41,8 @@ python -m venv .venv
   Where to look and what means done is in the bot's repo, `assets/checks.json`; this repo opens that page, reads it
   without pressing anything on it until two readings in a row agree (at most 4), and decides. *done*: every rule matches
   in both (已驗收 in the portal). *left*: the game shows that something is left, so the task counts as failed, is tried once more, and gets a report. *unknown*:
-  anything else, such as a page that did not open (未驗收). Only what was seen counts as done. Tasks that must not be done
+  anything else, such as a page that did not open (未驗收). A step in `none` that says there is no such thing today, for
+  example no event, also counts as done. Only what was seen counts as done. Tasks that must not be done
   twice are judged by what the bot itself saw (`seen`, `less`), so `--verify` cannot check those afterwards. `--verify`
   opens the game, writes what it finds to today's results, closes the game, and tries nothing again.
 - What the player has (stones, money, AP, tickets, event tokens held and needed) is read once after all tasks, before the

@@ -1,0 +1,70 @@
+# Princess Connect Re:Dive (Japan). Tasks run from top to bottom.
+# Task and option names must match assets/interface.json in the bot's repo.
+
+name = "公主連結"
+repo = "../princess-connect-redive-bot"       # from the happy-farm folder
+package = "jp.co.cygames.princessconnectredive"
+
+start_task = "啟動遊戲"      # connects the VPN to Japan first. Also used to restart the game after a failure
+end_task = "退出游戏"        # always runs last, even after failures
+home_step = "MakeSureAtHome"  # goes back to the home page. Screens after it say nothing about a task, so they are not kept
+
+task_limit_seconds = 300    # a task that takes longer is stopped and counts as failed
+retries = 1                 # tries again after restarting the game
+
+[schedule]
+enabled = true
+daily_time = "06:30"        # this PC's time. The game's day begins at 04:00 (05:00 in Japan)
+
+[emulator]
+index = 0                   # MuMu instance, shared with Blue Archive, BrownDust2 and Gakuen
+stop_packages = ["com.mumu.store"]   # its full-screen ads cover the game
+close_after = ["com.surfshark.vpnclient.android"]   # closing the app cuts the VPN off, however the run ended
+
+[[task]]
+name = "啟動遊戲"
+limit_seconds = 2400        # may have to download game data first
+
+[[task]]
+name = "自動任務"           # the game's own planner: dungeon, mana and exp quests, normal gacha, guild house and more
+limit_seconds = 1200
+
+[[task]]
+name = "免費扭蛋"           # only pulls that the game calls free
+
+[[task]]
+name = "競技場"             # one fight
+limit_seconds = 600
+
+[[task]]
+name = "公主競技場"         # one fight
+limit_seconds = 600
+
+[[task]]
+name = "Luna 塔"
+
+[[task]]
+name = "冒險"               # sends the parties again only when it costs nothing, and does the small events on the map
+limit_seconds = 600
+
+[[task]]
+name = "當前活動"
+limit_seconds = 2400        # a new event: its quests are fought first
+
+[[task]]
+name = "複刻活動"
+limit_seconds = 2400
+
+[[task]]
+name = "深淵討伐戦"
+enabled = false             # only open in some periods, not tried since the new version
+
+[[task]]
+name = "任務獎勵"
+
+[[task]]
+name = "郵件獎勵"           # stamina stays in the box, so that it is not wasted
+limit_seconds = 600
+
+[[task]]
+name = "退出游戏"

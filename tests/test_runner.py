@@ -162,6 +162,15 @@ class CheckTest(Base):
         for game in (Game(opens=False), Game(Title=None, Tickets="0/40", Mark=None), Game(Title=["t", None], Tickets="0/40", Mark=None)):
             self.assertEqual((self.check(game).state, game.calls[-1]), ("unknown", "Home"))
 
+    def test_nothing_of_the_kind_today_is_done(self):
+        rule = {**RULE, "none": "NoEvent"}
+        self.assertIn("NoEvent", check.steps_of(rule))
+        for steps, state in (([Step(0, "NoEvent", True)], "done"), ([Step(0, "NoEvent", False)], "unknown"), ([], "unknown")):
+            game = Game(Title=None, Tickets=None, Mark=None)
+            read = game.run
+            game.run = lambda task: Outcome(True, steps=steps) if task.entry == "Hunt" else read(task)
+            self.assertEqual((self.check(game, rule).state, game.calls[-1]), (state, "Home"))
+
     def test_what_an_option_turned_off_is_ignored(self):
         self.assertEqual(self.check(Game(Title="t", Tickets="0/40", Mark=""), options={"where": "goblin"}).state, "done")
 
@@ -622,6 +631,55 @@ class FarmTest(Base):
         self.assertEqual([(r["task"], r["status"]) for r in rows], [("start", "ok"), ("hunt", "failed")])
         self.assertEqual(rows[1]["error_dir"], "")  # nothing to repair
         Lock(folder / "emulator-0.lock").release()  # is free again
+
+    def test_vpn_is_closed_however_the_run_ends(self):
+        self.settings(SETTINGS.replace("[[task]]", '[emulator]\nclose_after = ["vpn"]\n[[task]]', 1))
+        bot, folder = self.load(), self.root / "records"
+        self.assertEqual(bot.close_after, ["vpn"])
+
+        def run(session=None, ready=None, look=None):
+            closed = []
+
+            class Emulator(FakeEmulator):
+                adb_path = serial = ""
+
+                def __init__(self, index):
+                    pass
+
+                def ensure_ready(self):
+                    if ready:
+                        raise ready
+
+                def stop_package(self, package):
+                    closed.append(package)
+                    if package == "vpn":
+                        raise OSError("adb is gone")  # must not hide how the run ended
+
+            class Fake(FakeSession):
+                def __init__(self, *args):
+                    super().__init__({"start": [False] * 9} if session == "start fails" else {})
+
+                def run(self, task):
+                    if isinstance(session, BaseException) and task.name == "hunt":
+                        raise session
+                    return super().run(task)
+            error = None
+            with mock.patch.multiple(farm_module, Session=Fake, MuMu=Emulator):
+                try:
+                    farm_module.status_bot(bot, folder) if look else farm_module.run_bot(bot, bot.tasks, folder)
+                except BaseException as problem:
+                    error = problem
+            Lock(folder / "emulator-0.lock").release()  # is free again
+            return closed[-1:], type(error)
+
+        self.assertEqual(run(), (["vpn"], type(None)))
+        self.assertEqual(run("start fails"), (["vpn"], type(None)))
+        self.assertEqual(run(Stopped()), (["vpn"], Stopped))
+        self.assertEqual(run(KeyboardInterrupt()), (["vpn"], KeyboardInterrupt))
+        self.assertEqual(run(ready=farm_module.EmulatorError("closed")), (["vpn"], farm_module.EmulatorError))
+        self.assertEqual(run("start fails", look=True), (["vpn"], farm_module.SessionError))
+        for run_row in Records(folder).db.execute("select status from run"):
+            self.assertNotEqual(run_row[0], "running")
 
     def test_stop_in_the_middle_of_a_task(self):
         job = SimpleNamespace(done=False)

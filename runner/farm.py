@@ -171,11 +171,10 @@ def status_bot(bot: Bot, folder: Path) -> dict:
 
 def _only_look(bot: Bot, tasks: list[Task], folder: Path, look):
     """Opens the game only for that, and closes it again. This is no run, so it does not count as one."""
-    lock = emulator_lock(folder, bot.emulator_index)
+    lock, emulator = emulator_lock(folder, bot.emulator_index), MuMu(bot.emulator_index)
     try:
         check_blue_archive(bot)
         records = Records(folder)
-        emulator = MuMu(bot.emulator_index)
         emulator.ensure_ready()
         for package in bot.stop_packages:
             emulator.stop_package(package)
@@ -189,11 +188,22 @@ def _only_look(bot: Bot, tasks: list[Task], folder: Path, look):
         finally:
             emulator.stop_package(bot.package)
     finally:
+        close_after(bot, emulator)
         lock.release()
 
 
+def close_after(bot: Bot, emulator) -> None:
+    """However the run ended, also when it failed: the next bot must not find this one's VPN. A problem here must not
+    hide how the run ended."""
+    for package in bot.close_after:
+        try:
+            emulator.stop_package(package)
+        except Exception:
+            log.exception("Could not close %s", package)
+
+
 def run_bot(bot: Bot, tasks: list[Task], folder: Path, full: bool = True) -> list[str]:
-    lock = emulator_lock(folder, bot.emulator_index)
+    lock, emulator = emulator_lock(folder, bot.emulator_index), MuMu(bot.emulator_index)
     try:
         check_blue_archive(bot)
         records = Records(folder)
@@ -201,7 +211,6 @@ def run_bot(bot: Bot, tasks: list[Task], folder: Path, full: bool = True) -> lis
         run_id = records.start_run(bot.id, full)
         status, message = "stopped", "stopped by the user"
         try:
-            emulator = MuMu(bot.emulator_index)
             emulator.ensure_ready()
             for package in bot.stop_packages:
                 emulator.stop_package(package)
@@ -224,4 +233,5 @@ def run_bot(bot: Bot, tasks: list[Task], folder: Path, full: bool = True) -> lis
         finally:
             records.end_run(run_id, status, message)
     finally:
+        close_after(bot, emulator)
         lock.release()

@@ -39,6 +39,7 @@ class Bot:
     daily_time: time | None = None  # when the scheduler starts it, None = never
     home_step: str = ""             # the step that brings the game back to its home page
     status: dict = field(default_factory=dict)  # where to read what the player has, see status.py
+    close_after: list[str] = field(default_factory=list)  # apps closed after every run, such as a VPN
 
     def task(self, name: str) -> Task:
         return next(t for t in self.tasks if t.name == name)
@@ -113,4 +114,5 @@ def load_bot(bot_id: str, root: Path = ROOT, path: Path | None = None) -> Bot:
         raise ConfigError('[schedule] needs daily_time = "HH:MM"')
     return Bot(bot_id, raw["name"], repo, raw["package"], resources, emulator.get("index", 0),
                emulator.get("stop_packages", []), raw["start_task"], raw["end_task"],
-               raw.get("retries", 1), tasks, daily, raw.get("home_step", ""), status)
+               raw.get("retries", 1), tasks, daily, raw.get("home_step", ""), status,
+               emulator.get("close_after", []))

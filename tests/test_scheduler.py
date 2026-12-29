@@ -544,8 +544,11 @@ class SchedulerTest(unittest.TestCase):
         def sleeper(command, cwd):
             made.append((command, real([sys.executable, "-c", "import time; time.sleep(60)"])))
             return made[0][1]
-        with mock.patch.object(core.subprocess, "Popen", sleeper), mock.patch.object(core, "STOP_LIMIT_SECONDS", 0):
+        self.bot.close_after = ["vpn"]
+        with mock.patch.object(core.subprocess, "Popen", sleeper), mock.patch.object(core, "STOP_LIMIT_SECONDS", 0), \
+                mock.patch.object(core, "MuMu") as emulator:
             code = core.run_in_process(self.bot, ["a", "b"], lambda: True)
+        emulator.return_value.stop_package.assert_called_once_with("vpn")  # that runner could not do it itself
         self.assertEqual(code, -1)
         self.assertEqual(made[0][0][1:], ["-m", "runner", "t", "--only", "a", "b"])
         self.assertIsNotNone(made[0][1].returncode)

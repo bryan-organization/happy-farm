@@ -16,7 +16,7 @@ from pathlib import Path
 from runner import ba_check, blue_archive
 from runner.config import ROOT, Bot, ConfigError, load_bot
 from runner.emulator import MuMu
-from runner.farm import emulator_in_use
+from runner.farm import close_after, emulator_in_use
 from runner.records import Records
 
 log = logging.getLogger("scheduler")
@@ -34,6 +34,7 @@ BA_DAY = "blue_archive.day"                 # state: the newest of its daily tim
 BA_CHECKING = "blue_archive.checking"       # state: not empty while its game is being checked
 BA_SOON = timedelta(minutes=30)             # that bot stays on when its next task is this near, such as another try
 STOPPED = 3                                 # exit code of the runner
+RUNNER_CODES = (0, 1, 2, STOPPED)            # it ended by itself, see runner/__main__.py
 
 # Why a bot waits. The portal shows these in the user's language.
 WAIT_BUSY, WAIT_OFF, WAIT_NO_STOP, WAIT_EMULATOR = "ba_busy", "ba_off", "ba_does_not_stop", "emulator"
@@ -119,9 +120,11 @@ def run_in_process(bot: Bot, tasks: list[str], stop_asked: Callable[[], bool]) -
                 log.error("%s: the runner hangs, stopping it", bot.name)
                 return -1
     finally:
-        if process.poll() is None:
+        if killed := process.poll() is None:
             process.kill()
             process.wait()
+        if killed or process.returncode not in RUNNER_CODES:  # it could not do this itself
+            close_after(bot, MuMu(bot.emulator_index))
 
 
 class Scheduler:
