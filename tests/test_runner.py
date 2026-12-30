@@ -292,7 +292,7 @@ class StatusTest(Base):
 
     def test_numbers(self):
         for text, found in (("390,241", {"value": 390241}), ("42,410 +", {"value": 42410}), ("29/100", {"value": 29, "max": 100}),
-                            ("0", {"value": 0}), ("1.998,920", {"value": 1998920}), ("129", {"value": 129}), ("39,24", {}),
+                            ("0", {"value": 0}), ("16／100", {"value": 16, "max": 100}), ("1.998,920", {"value": 1998920}), ("129", {"value": 129}), ("39,24", {}),
                             ("390,2411", {}), ("007", {}), ("yes", {}), ("", {})):
             self.assertEqual(status.number(text), found, text)
 
@@ -303,6 +303,8 @@ class StatusTest(Base):
     def test_cost_of_what_is_left(self):
         """Neither what is sold out, nor without a limit, nor for stones."""
         self.assertEqual(status.shop_cost(Shop(self.ITEMS), SHOP), 2000 + 100 + 4000 + 7)
+        wide = [(y, x, limit.replace("/", "／"), price, stones) for y, x, limit, price, stones in self.ITEMS]
+        self.assertEqual(status.shop_cost(Shop(wide), SHOP), 6107)
         # BrownDust2 shows no price any more when all are bought
         sold = [(y, x, limit, "購買完成" if limit == "限5次5/5" else price, stones) for y, x, limit, price, stones in self.ITEMS]
         self.assertEqual(status.shop_cost(Shop(sold), SHOP), 6107)

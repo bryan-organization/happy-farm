@@ -25,7 +25,7 @@ def steps_of(rule: dict) -> list[str]:
 
 def number(text: str) -> dict:
     """'390,241' -> value, '29/100' -> value and max. Nothing for a text that lost or won a character."""
-    text = re.sub(r"[^\d,./]", "", text).replace(".", ",")
+    text = re.sub(r"[^\d,./]", "", text.replace("／", "/")).replace(".", ",")
     if match := re.fullmatch(r"(\d+)/(\d+)", text):
         return {"value": int(match[1]), "max": int(match[2])}
     return {"value": int(text.replace(",", ""))} if re.fullmatch(r"0|[1-9]\d{0,2}(,\d{3})+|[1-9]\d*", text) else {}
@@ -128,7 +128,8 @@ def _read_list(session, shop: dict, direction: int) -> int | None:
 def cells_of(texts: list, image, shop: dict) -> list[tuple[float, float, int | None]]:
     """(x, y, cost of what is left) of each item with a limit. The cost is None when it is unclear or cut off, and 0
     when it costs something else."""
-    middle = [(x + w / 2, y + h / 2, (x, y, w, h), text) for (x, y, w, h), text, _ in texts]
+    # The same "1/1" is read with a wide "／" now and then
+    middle = [(x + w / 2, y + h / 2, (x, y, w, h), text.replace("／", "/")) for (x, y, w, h), text, _ in texts]
     left, top, width, height = shop["list"]
     dx1, dy1, dx2, dy2 = shop["price"]
     cells = []
