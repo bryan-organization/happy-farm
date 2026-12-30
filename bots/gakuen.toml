@@ -79,4 +79,7 @@ name = "禮物"
 name = "任務"
 
 [[task]]
+name = "任務通行證"
+
+[[task]]
 name = "結束遊戲"
