@@ -4,7 +4,7 @@
 {% block body %}
 <p class="up"><a href="{{ url_for('overview') }}">← 總覽</a></p>
 <div id="live">
-<div class="row"><h1>Blue Archive</h1><span class="state {{ 'running' if ba.on else 'idle' }}">{{ ba.text }}</span></div>
+<div class="row"><h1>Blue Archive</h1><span class="state {{ 'running' if ba.on else 'problem' if ba.crashed else 'idle' }}">{{ ba.text }}</span></div>
 <section class="card">
 {{ program(token, programs.blue_archive, 'Blue Archive 程式', '佢自己個 portal，開咗唔等於開始做任務') }}
 </section>

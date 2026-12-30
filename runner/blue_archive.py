@@ -38,6 +38,11 @@ def details(timeout: int = 15) -> tuple[str, dict]:
     return (BUSY if busy else IDLE), status
 
 
+def crashed(answer: dict) -> bool:
+    """That bot ended because of a problem: nobody stopped it, and it does not start again by itself."""
+    return not answer.get("is_running") and answer.get("state_description") == "crashed"
+
+
 def state() -> str:
     return details()[0]
 

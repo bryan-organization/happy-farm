@@ -36,7 +36,7 @@
 <section class="card">
 <div class="row">
 <h2><a href="{{ url_for('blue_archive') }}">Blue Archive</a></h2>
-<span class="state {{ 'running' if ba.on else 'idle' }}">{{ ba.text }}</span>
+<span class="state {{ 'running' if ba.on else 'problem' if ba.crashed else 'idle' }}">{{ ba.text }}</span>
 </div>
 {{ has(ba.has) }}
 {{ today(ba, STATUS) }}

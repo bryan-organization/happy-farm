@@ -22,6 +22,7 @@ from runner.records import Records
 log = logging.getLogger("scheduler")
 
 MAX_ERRORS = 3                              # runs a day that could not finish
+MAX_BA_RESTARTS = 3                         # after crashes of the Blue Archive bot, for each of its daily times
 RETRY_AFTER = timedelta(minutes=15)
 RUN_LIMIT_SECONDS = 3 * 3600                # the runner has its own limits, this is for a runner that hangs
 OFF_FOR = timedelta(minutes=5)              # after login or a crash, the supervisor needs time to open that bot
@@ -31,6 +32,7 @@ FORGET_AFTER = timedelta(minutes=10)        # requests that waited while the sch
 BLUE_ARCHIVE = "blue_archive"               # targets of a request, all others are bot ids
 SCHEDULER = "scheduler"
 BA_DAY = "blue_archive.day"                 # state: the newest of its daily times that was dealt with
+BA_RESTARTS = "blue_archive.restarts"       # state: that daily time, and how often its bot was started again after a crash
 BA_CHECKING = "blue_archive.checking"       # state: not empty while its game is being checked
 BA_SOON = timedelta(minutes=30)             # that bot stays on when its next task is this near, such as another try
 STOPPED = 3                                 # exit code of the runner
@@ -74,6 +76,16 @@ def blue_archive_times(root: Path = ROOT) -> list[clock_time]:
 
 def last_due(bot: Bot, now: datetime) -> datetime:
     return last_time(bot.daily_time, now)
+
+
+def ba_restarts(records: Records) -> int:
+    """How often the Blue Archive bot was started again after a crash since the newest of its daily times."""
+    day, _, count = records.get_state(BA_RESTARTS)[0].partition("|")
+    return int(count) if count and day == records.get_state(BA_DAY)[0] else 0
+
+
+def set_ba_restarts(records: Records, count: int) -> None:
+    records.set_state(BA_RESTARTS, f"{records.get_state(BA_DAY)[0]}|{count}")
 
 
 def last_time(daily_time: clock_time, now: datetime) -> datetime:
@@ -152,6 +164,7 @@ class Scheduler:
         self.do_stops(bots)
         self.do_blue_archive()
         self.start_blue_archive_daily()
+        self.restart_blue_archive()
         self.rest_blue_archive()
         for bot in bots:
             if self.quit_asked():
@@ -236,6 +249,7 @@ class Scheduler:
             self.holding = False
             if daily_times := self.ba_times():
                 self.records.set_state(BA_DAY, max(last_time(t, datetime.now()) for t in daily_times).isoformat())
+                set_ba_restarts(self.records, MAX_BA_RESTARTS)  # also when it had crashed
             done = self.ba.is_off() or self.ba.stop()
             message = "" if done else "the Blue Archive bot does not stop"
         elif emulator_in_use(self.records.folder, self.ba.EMULATOR):
@@ -278,6 +292,29 @@ class Scheduler:
         self.borrowed.unlink(missing_ok=True)
         self.holding, self.off_since = False, None
         self.records.set_state(BA_DAY, due)
+
+    def restart_blue_archive(self) -> None:
+        """That bot ends when it meets a page it does not know, such as a game that hangs on a black screen, and the rest of
+        its tasks would wait for its next time. Its game is closed first, or it would meet the same page again."""
+        if not self.ba_times() or self.quit_asked() or self.borrowed.exists() or datetime.now() < self.ba_not_before:
+            return
+        if emulator_in_use(self.records.folder, self.ba.EMULATOR) or not self.records.get_state(BA_DAY)[0]:
+            return
+        state, answer = self.ba.details()
+        if state != self.ba.STOPPED or not self.ba.crashed(answer):
+            return
+        restarts = ba_restarts(self.records)
+        if restarts >= MAX_BA_RESTARTS:
+            _once("The Blue Archive bot ended with a problem again, it stays off until its next time")
+            return
+        set_ba_restarts(self.records, restarts + 1)
+        log.error("The Blue Archive bot ended with a problem, starting it again (%s of %s)", restarts + 1, MAX_BA_RESTARTS)
+        self.close_game()
+        if self.ba.start():
+            self.holding, self.off_since = False, None
+        else:
+            log.error("The Blue Archive bot does not start, trying again in 5 minutes")
+            self.ba_not_before = datetime.now() + timedelta(minutes=5)
 
     def rest_blue_archive(self) -> None:
         """Between its times that bot is off, so that the others do not have to wait for it."""

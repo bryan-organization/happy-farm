@@ -13,8 +13,8 @@ from runner.check import DONE, LEFT
 from runner.config import Bot, ConfigError, load_bot
 from runner.records import Records
 from runner.session import Stopped
-from scheduler.core import (BA_CHECKING, BLUE_ARCHIVE, RUN_LIMIT_SECONDS, SCHEDULER, STARTING, WAIT_BUSY, WAIT_EMULATOR, WAIT_NO_STOP,
-                            WAIT_OFF, blue_archive_times, is_due, last_due, last_time, next_time)
+from scheduler.core import (BA_CHECKING, BLUE_ARCHIVE, MAX_BA_RESTARTS, RUN_LIMIT_SECONDS, SCHEDULER, STARTING, WAIT_BUSY,
+                            WAIT_EMULATOR, WAIT_NO_STOP, WAIT_OFF, ba_restarts, blue_archive_times, is_due, last_due, last_time, next_time)
 
 from .programs import CLOSING, FAILED, MAX_FAILURES, OFF, ON, OPENING
 
@@ -232,6 +232,7 @@ def blue_archive_view(records: Records, ba: BlueArchive, program: str = "") -> d
     daily_times = blue_archive_times(root) if scheduler_alive(records) else []
     daily = f"，{next_time(daily_times, now):%H:%M} 自動開始" if daily_times else ""
     on = state in (blue_archive.IDLE, blue_archive.BUSY) and bool(answer)
+    crashed = state == blue_archive.STOPPED and blue_archive.crashed(answer)
     if asked:
         text = "收到，其他 run 做完就會開始" if asked[-1] == "start" else "停緊"
     elif not on and scheduler_alive(records) and records.get_state(BA_CHECKING)[0]:
@@ -240,6 +241,9 @@ def blue_archive_view(records: Records, ba: BlueArchive, program: str = "") -> d
         text = "程式未開" + daily
     elif not answer:
         text = "程式冇回應"
+    elif crashed and not borrowed:
+        again = daily and ba_restarts(records) < MAX_BA_RESTARTS
+        text = "出錯停咗，" + ("就快自動重開" if again else f"唔會再重開{daily}")
     elif state == blue_archive.STOPPED:
         text = "暫停緊，其他 bot 做完會自動開返" if borrowed else "停咗" + daily
     elif "error" in tasks:
@@ -251,7 +255,7 @@ def blue_archive_view(records: Records, ba: BlueArchive, program: str = "") -> d
         text = "做緊任務"
     else:
         text = f"等緊下個任務 {groups['waiting'][0]['next_run'][:16]}" if groups["waiting"] else "冇嘢做"
-    return {**blue_archive_today(root, groups, on, now, records.ba_checks), "state": state, "text": text, "on": on, "asked": bool(asked), "groups": groups, "borrowed": borrowed,
+    return {**blue_archive_today(root, groups, on, now, records.ba_checks), "state": state, "text": text, "on": on, "crashed": crashed, "asked": bool(asked), "groups": groups, "borrowed": borrowed,
             "refused": refused(records, BLUE_ARCHIVE), "has": status_view(records, BLUE_ARCHIVE)}
 
 

@@ -26,8 +26,10 @@ logging.disable(logging.CRITICAL)
 class FakeBA:
     CLOSED, STOPPED, IDLE, BUSY = real_ba.CLOSED, real_ba.STOPPED, real_ba.IDLE, real_ba.BUSY
     EMULATOR = 0
+    crashed = staticmethod(real_ba.crashed)
 
     def __init__(self, state):
+        self.ended_by_itself = False
         self.now, self.calls, self.obeys, self.answers = state, [], True, True
         self.following = []  # when its next tasks are
 
@@ -37,7 +39,7 @@ class FakeBA:
     def details(self):
         waiting = [{"name": "Cafe", "next_run": f"{t:%Y-%m-%d %H:%M:%S}"} for t in self.following]
         return self.now, {} if self.now == self.CLOSED or not self.answers else {
-            "is_running": True, "tasks": {"waiting": {"count": len(waiting), "tasks": waiting}}}
+            "is_running": self.now != self.STOPPED, "state_description": "crashed" if self.ended_by_itself else "stopped", "tasks": {"waiting": {"count": len(waiting), "tasks": waiting}}}
 
     def is_off(self):
         return self.now in (self.CLOSED, self.STOPPED)
@@ -407,6 +409,56 @@ class SchedulerTest(unittest.TestCase):
         scheduler.ba_not_before, ba.obeys = datetime.min, True
         scheduler.tick()
         self.assertEqual((ba.calls, ba.now), (["start", "start"], ba.BUSY))
+
+    def crash(self, ba):
+        ba.now, ba.ended_by_itself = ba.STOPPED, True
+
+    def test_blue_archive_that_crashed_starts_again_a_few_times(self):
+        ba = FakeBA(FakeBA.STOPPED)
+        scheduler = self.daily(ba, 0)
+        scheduler.tick()
+        self.assertEqual(ba.calls, [])  # stopped, not crashed
+        for _ in range(core.MAX_BA_RESTARTS):
+            self.crash(ba)
+            scheduler.tick()
+            self.assertEqual((ba.calls, ba.now), (["close game", "start"], ba.BUSY))
+            ba.calls.clear()
+            scheduler.tick()
+            self.assertEqual(ba.calls, [])
+        self.crash(ba)
+        scheduler.tick()
+        self.scheduler(ba).tick()  # a new scheduler knows it too
+        self.assertEqual(ba.calls, [])
+        self.records.set_state(core.BA_DAY, (datetime.now() - timedelta(days=1)).isoformat())
+        core.set_ba_restarts(self.records, core.MAX_BA_RESTARTS)  # as if all of that was a day ago
+        scheduler.tick()  # its next time has come
+        self.crash(ba)
+        scheduler.tick()
+        self.assertEqual(ba.calls, ["start", "close game", "start"])
+
+    def test_blue_archive_that_crashed_is_left_alone(self):
+        ba = FakeBA(FakeBA.STOPPED)
+        scheduler = self.daily(ba, 0)
+        self.crash(ba)
+        lock = emulator_lock(self.folder, 0)
+        scheduler.tick()
+        lock.release()
+        times, self.ba_times = self.ba_times, []
+        scheduler.tick()
+        self.ba_times = times
+        self.records.ask(core.BLUE_ARCHIVE, "stop")  # the user does not want it
+        scheduler.tick()
+        scheduler.tick()
+        self.assertEqual(ba.calls, [])
+
+    def test_blue_archive_that_crashed_and_does_not_start(self):
+        ba = FakeBA(FakeBA.STOPPED)
+        scheduler = self.daily(ba, 0)
+        self.crash(ba)
+        ba.obeys = False
+        scheduler.tick()
+        scheduler.tick()
+        self.assertEqual(ba.calls, ["close game", "start"])
 
     def test_blue_archive_waits_for_a_manual_runner(self):
         ba = FakeBA(FakeBA.STOPPED)

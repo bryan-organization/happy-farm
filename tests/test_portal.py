@@ -443,6 +443,12 @@ class ProgressTest(Pages):
         self.assertNotIn("03:00", data.blue_archive_view(self.records, ba)["text"])  # nobody would start it
         self.alive()
         self.assertEqual(data.blue_archive_view(self.records, ba)["text"], "停咗，03:00 自動開始")
+        broken = data.BlueArchive(lambda: (blue_archive.STOPPED, {"is_running": False, "state_description": "crashed"}))
+        self.records.set_state("blue_archive.day", "x")
+        self.assertEqual(data.blue_archive_view(self.records, broken)["text"], "出錯停咗，就快自動重開")
+        self.records.set_state("blue_archive.restarts", "x|3")
+        view = data.blue_archive_view(self.records, broken)
+        self.assertEqual((view["text"], view["crashed"]), ("出錯停咗，唔會再重開，03:00 自動開始", True))
         (self.folder / "blue_archive_stopped").touch()
         self.assertIn("自動開返", data.blue_archive_view(self.records, ba)["text"])
 

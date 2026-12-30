@@ -80,7 +80,8 @@ def create_app(root: Path, folder: Path, config: dict, keeper: Keeper, ba: data.
         here = request.view_args or {}
         return [*({**b, "link": url_for("bot", bot_id=b["id"]), "here": here.get("bot_id") == b["id"]} for b in bots()),
                 {**blue_archive_now(), "name": "Blue Archive", "link": url_for("blue_archive"),
-                 "here": request.endpoint == "blue_archive", "state": "running" if blue_archive_now()["on"] else "idle"}]
+                 "here": request.endpoint == "blue_archive", "state": "running" if blue_archive_now()["on"] else
+                 "problem" if blue_archive_now()["crashed"] else "idle"}]
 
     @app.context_processor
     def common():
