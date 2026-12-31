@@ -605,6 +605,15 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual(made[0][0][1:], ["-m", "runner", "t", "--only", "a", "b"])
         self.assertIsNotNone(made[0][1].returncode)
 
+    def test_run_in_process_uses_bot_run_limit_seconds(self):
+        real = core.subprocess.Popen
+        self.bot.close_after = []
+        self.bot.run_limit_seconds = 1
+        with mock.patch.object(core.subprocess, "Popen", lambda cmd, cwd: real([sys.executable, "-c", "import time; time.sleep(60)"])), \
+                mock.patch.object(core, "RUN_LIMIT_SECONDS", 9999), mock.patch.object(core, "MuMu"):
+            code = core.run_in_process(self.bot, [], lambda: False)
+        self.assertEqual(code, -1)
+
     def test_daily_time(self):
         self.bot.daily_time = time(8, 30)
         day = datetime(2026, 12, 23)

@@ -99,18 +99,29 @@ def bot_view(root: Path, records: Records, bot_id: str) -> dict:
     except (ConfigError, KeyError, ValueError, OSError) as error:
         return {**view, "problem": f"{type(error).__name__}: {error}", "state": "problem", "text": "設定有問題"}
     since = day_start(bot, now)
+    since_text = since.isoformat(sep=" ", timespec="seconds")
     done = {}
+    repeat_tasks = set(bot.repeat.tasks) if bot.repeat else set()
     for row in records.db.execute(
         "select t.* from task_run t join run r on r.id=t.run_id where r.bot=? and t.started>=? order by t.id",
-            (bot_id, since.isoformat(sep=" ", timespec="seconds"))):
+            (bot_id, since_text)):
         # Once done is done: a later try that fails or is stopped does not change that, unless the game shows it
+        # (or the task runs multiple rounds per day, where a later failed round must stay visible).
         if row["task"] not in done or done[row["task"]]["status"] != "ok" or row["status"] in ("ok", "running") \
-                or row["checked"] == LEFT:
+                or row["checked"] == LEFT or row["task"] in repeat_tasks:
             done[row["task"]] = row
     tasks = [{"name": t.name, "enabled": t.enabled, "row": done.get(t.name), "game": t.name in (bot.start_task, bot.end_task),
               "status": task_status(done[t.name]) if t.name in done else "none"} for t in bot.tasks if t.enabled or t.name in done]
+    known_names = {t.name for t in bot.tasks}
+    latest_run = records.db.execute(
+        "select id from run where bot=? and started>=? order by id desc limit 1", (bot_id, since_text)).fetchone()
+    if latest_run is not None:
+        for name, row in done.items():
+            if name not in known_names and row["run_id"] == latest_run["id"] and row["status"] == "failed":
+                tasks.append({"name": name, "enabled": False, "row": row, "game": False, "status": task_status(row)})
+    run_limit = bot.run_limit_seconds or RUN_LIMIT_SECONDS
     run = records.db.execute("select * from run where bot=? and status='running' and started>=? order by id desc limit 1",
-                             (bot_id, (now - timedelta(seconds=RUN_LIMIT_SECONDS)).isoformat(sep=" "))).fetchone()
+                             (bot_id, (now - timedelta(seconds=run_limit)).isoformat(sep=" "))).fetchone()
     asked = [r["action"] for r in records.waiting_requests() if r["target"] == bot_id]
     waits = json.loads(records.get_state("waits")[0] or "{}") if scheduler_alive(records) else {}
     current = next((t["name"] for t in tasks if t["row"] and t["row"]["status"] == "running"), "")

@@ -1,0 +1,53 @@
+# Gakuen Idolmaster (Japan) — limited-time event farming.
+# Runs independently from daily tasks (bots/gakuen.toml) in the afternoon/evening slot.
+# Task and option names must match assets/interface.json in the bot's repo.
+
+name = "學園偶像大師（活動）"
+repo = "../gakueen-idol-master-bot"           # from the happy-farm folder
+package = "com.bandainamcoent.idolmaster_gakuen"
+
+start_task = "啟動遊戲"
+end_task = "結束遊戲"
+home_step = "MakeSureAtHome"
+
+task_limit_seconds = 300
+run_limit_seconds = 25200   # 7 hours: enough for up to 5 produce runs (~60 min each) without hitting the 3-hour default
+retries = 0                 # one produce takes ~55-65 minutes; never auto-retry a failed round
+
+[schedule]
+enabled = true              # can be toggled in Portal
+daily_time = "16:00"        # afternoon/evening window (15:30–03:00), avoids morning bots
+
+[emulator]
+index = 0                   # MuMu instance, shared with Blue Archive, BD2, PCR, and Gakuen daily
+stop_packages = ["com.mumu.store"]
+
+[repeat]
+times = 3                   # max produce rounds per day (editable in Portal: 0–5)
+tasks = ["自動プロデュース", "活動任務"]
+claim_task = "活動任務"
+exchange_task = "活動交換所"
+stop_when_event_done = true
+min_buffer_minutes = 75     # stop before starting another round if another bot is due within 75 minutes
+
+[[task]]
+name = "啟動遊戲"
+limit_seconds = 2400        # may have to download game data first
+
+[[task]]
+name = "活動任務"
+
+[[task]]
+name = "自動プロデュース"   # one produce (~55-65 min); repeat loop runs this up to [repeat].times rounds
+limit_seconds = 5400
+[task.options]
+"プロデュース：難度" = "プロ（20 AP）"
+"プロデュース：偶像" = "藤田 ことね"
+"プロデュース：build" = "ロジック"
+"プロデュース：AP 藥" = "唔夠 AP 先食 1 支"
+
+[[task]]
+name = "活動交換所"         # runs when tokens >= need, or on the last day of the event shop
+
+[[task]]
+name = "結束遊戲"

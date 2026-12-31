@@ -5,13 +5,15 @@ from datetime import datetime
 from pathlib import Path
 
 from . import blue_archive, check, status
-from .config import Bot, Task
+from .config import ROOT, Bot, Task, next_other_schedule
 from .emulator import EmulatorError, MuMu
 from .records import Records
 from .session import Outcome, Session, SessionError, Stopped
 
 log = logging.getLogger("runner")
 LEFT_REASON = "the game shows that something is left: "
+EVENT_TOKEN = "活動代幣"
+EVENT_STATUS_TASK = "活動狀態讀數"
 
 
 class Busy(Exception):
@@ -56,8 +58,12 @@ def emulator_in_use(folder: Path, index: int) -> bool:
 
 
 class Farm:
-    def __init__(self, bot: Bot, records: Records, session, emulator):
+    def __init__(self, bot: Bot, records: Records, session, emulator,
+                 now=datetime.now, next_schedule=None):
         self.bot, self.records, self.session, self.emulator = bot, records, session, emulator
+        self.now = now
+        self.next_schedule = next_schedule or (
+            lambda current: next_other_schedule(ROOT, current, bot.emulator_index, bot.id))
 
     def attempt(self, run_id: int, task: Task, number: int) -> bool:
         log.info("%s: start%s", task.name, f" (attempt {number})" if number > 1 else "")
@@ -85,13 +91,14 @@ class Farm:
             log.error("%s: FAILED, %s. Report: %s", task.name, outcome.reason, folder)
         return outcome.ok
 
-    def do(self, run_id: int, task: Task) -> bool:
+    def do(self, run_id: int, task: Task, attempt_start: int = 1) -> bool:
         """Tries a task again after restarting the game."""
         start = self.bot.task(self.bot.start_task)
-        for number in range(1, self.bot.retries + 2):
+        for offset in range(self.bot.retries + 1):
+            number = attempt_start + offset
             if self.records.stop_asked(run_id):
                 raise Stopped
-            if number > 1 and task.name != start.name:
+            if offset > 0 and task.name != start.name:
                 self.emulator.ensure_ready()  # it may have been closed
                 self.session.connect()
                 if not self.attempt(run_id, start, number):
@@ -100,8 +107,10 @@ class Farm:
                 return True
         return False
 
-    def run(self, run_id: int, tasks: list[Task]) -> list[str]:
+    def run(self, run_id: int, tasks: list[Task], full: bool = True) -> list[str]:
         """Returns the names of the tasks that failed."""
+        if self.bot.repeat and full:
+            return self._run_repeat(run_id, tasks)
         failed = []
         start, end = self.bot.start_task, self.bot.end_task
         for task in tasks:
@@ -119,6 +128,145 @@ class Farm:
         if any(t.name == end for t in tasks) and not self.attempt(run_id, self.bot.task(end), 1):
             failed.append(end)
         return failed
+
+    @staticmethod
+    def _event_state(found: dict, today: str) -> tuple[str, bool]:
+        """Classify event tokens from status.collect(): (state, last_day).
+        state: 'none' (no event or expired), 'cleared' (need == 0), 'enough' (value >= need),
+               'more' (value < need), 'unknown' (missing or unreadable OCR).
+        """
+        tokens = {k: v for k, v in found.items() if k.startswith(EVENT_TOKEN)}
+        if not tokens:
+            return "unknown", False
+        if all(v.get("value") is None for v in tokens.values()):
+            return "none", False
+        active = [v for v in tokens.values() if v.get("value") is not None]
+        if all(v.get("until") and v["until"] < today for v in active):
+            return "none", False
+        if any(not isinstance(v.get("value"), int) or isinstance(v.get("value"), bool)
+               or not isinstance(v.get("need"), int) or isinstance(v.get("need"), bool) for v in active):
+            return "unknown", False
+        if all(v["need"] == 0 for v in active):
+            return "cleared", False
+        if all(v["value"] >= v["need"] for v in active):
+            return "enough", False
+        last_day = any(v.get("until") and v["until"] <= today and v["value"] > 0 and v["need"] > 0 for v in active)
+        return "more", last_day
+
+    def _record_status_failure(self, run_id: int, reason: str, failed: list[str]) -> None:
+        row = self.records.start_task(run_id, EVENT_STATUS_TASK, 1)
+        self.records.end_task(row, Outcome(False, reason))
+        log.error("%s: FAILED, %s", EVENT_STATUS_TASK, reason)
+        if EVENT_STATUS_TASK not in failed:
+            failed.append(EVENT_STATUS_TASK)
+
+    def _run_repeat(self, run_id: int, tasks: list[Task]) -> list[str]:
+        """Multi-round event farming: pre-check status, loop produce + mission, exchange when enough or on last day."""
+        repeat = self.bot.repeat
+        enabled = {t.name: t for t in tasks}
+        start, end = self.bot.start_task, self.bot.end_task
+        failed: list[str] = []
+
+        def record_fail(name: str) -> None:
+            if name not in failed:
+                failed.append(name)
+
+        def run_one(name: str, attempt: int = 1) -> bool:
+            if not name or name not in enabled:
+                return True
+            check_blue_archive(self.bot)
+            if not self.do(run_id, enabled[name], attempt_start=attempt):
+                record_fail(name)
+                return False
+            return True
+
+        def check_event() -> tuple[str, bool]:
+            found = look_at_status(self.bot, self.records, self.session)
+            return self._event_state(found, f"{self.now():%Y-%m-%d}")
+
+        def finish() -> list[str]:
+            if end in enabled and not self.attempt(run_id, enabled[end], 1):
+                record_fail(end)
+            return failed
+
+        if start in enabled:
+            check_blue_archive(self.bot)
+            if not self.do(run_id, enabled[start]):
+                record_fail(start)
+                log.error("The game does not start, so the other tasks are skipped")
+                return finish()
+
+        state, last_day = "more", False
+        if repeat.stop_when_event_done:
+            state, last_day = check_event()
+            if state == "unknown":
+                self._record_status_failure(run_id, "讀唔到活動代幣或商店需求，已保守停止避免浪費 AP", failed)
+                return finish()
+            if state == "none":
+                log.info("No active event, skipping event farming")
+                return finish()
+            if state == "cleared":
+                log.info("Event shop already cleared (need=0), skipping produce")
+                run_one(repeat.claim_task)
+                return finish()
+            if state == "enough":
+                log.info("Event tokens already enough to clear shop, exchanging without produce")
+                run_one(repeat.claim_task)
+                run_one(repeat.exchange_task)
+                look_at_status(self.bot, self.records, self.session)
+                return finish()
+
+        rounds_done = 0
+        exchanged = False
+        aborted = False
+        for round_no in range(1, repeat.times + 1):
+            check_blue_archive(self.bot)
+            if self.records.stop_asked(run_id):
+                raise Stopped
+            if repeat.min_buffer_minutes > 0:
+                upcoming = self.next_schedule(self.now())
+                if upcoming is not None:
+                    when, who = upcoming
+                    remaining = (when - self.now()).total_seconds() / 60
+                    if remaining < repeat.min_buffer_minutes:
+                        log.info("Only %.0f min before %s (%s), stopping before round %d/%d",
+                                 remaining, who, when.strftime("%H:%M"), round_no, repeat.times)
+                        break
+            log.info("Event farming: starting round %d/%d", round_no, repeat.times)
+            primary, *followups = repeat.tasks
+            if not run_one(primary, attempt=round_no):
+                aborted = True
+                break
+            for followup in followups:
+                run_one(followup, attempt=round_no)
+            rounds_done += 1
+            if repeat.stop_when_event_done:
+                state, last_day = check_event()
+                if state == "unknown":
+                    self._record_status_failure(
+                        run_id, f"第 {round_no} 場後讀唔到活動代幣或商店需求，已保守停止", failed)
+                    aborted = True
+                    break
+                if state in ("none", "cleared"):
+                    log.info("Event done (%s) after round %d/%d, stopping", state, round_no, repeat.times)
+                    break
+                if state == "enough":
+                    log.info("Event tokens enough after round %d/%d, exchanging and stopping", round_no, repeat.times)
+                    run_one(repeat.exchange_task)
+                    exchanged = True
+                    look_at_status(self.bot, self.records, self.session)
+                    break
+
+        if repeat.stop_when_event_done and not aborted and not exchanged and state == "more" and last_day:
+            log.info("Last day of event shop, exchanging remaining tokens")
+            if rounds_done == 0:
+                run_one(repeat.claim_task)
+            run_one(repeat.exchange_task)
+            look_at_status(self.bot, self.records, self.session)
+        elif not repeat.stop_when_event_done and not aborted and end in enabled:
+            look_at_status(self.bot, self.records, self.session)
+
+        return finish()
 
 
 def look_at_status(bot: Bot, records: Records, session) -> dict:
@@ -217,7 +365,7 @@ def run_bot(bot: Bot, tasks: list[Task], folder: Path, full: bool = True) -> lis
             session = Session(bot, tasks, emulator.adb_path, emulator.serial, folder / "maa")
             session.should_stop = lambda: records.stop_asked(run_id)
             session.connect()
-            failed = Farm(bot, records, session, emulator).run(run_id, tasks)
+            failed = Farm(bot, records, session, emulator).run(run_id, tasks, full=full)
             status, message = ("failed", "failed: " + ", ".join(failed)) if failed else ("ok", "")
             return failed
         except Stopped:

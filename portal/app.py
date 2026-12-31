@@ -234,6 +234,8 @@ def create_app(root: Path, folder: Path, config: dict, keeper: Keeper, ba: data.
                   "options": [{**o, "value": form.get(f"option-{i}-{j}", o["value"])} for j, o in enumerate(t["options"])]}
                  for i, t in enumerate(current["tasks"])]
         return {**current, "tasks": tasks, "scheduled": "scheduled" in form, "version": form.get("version", ""),
+                "repeat_times": form.get("repeat_times", current["repeat_times"])
+                if current.get("repeat_times") is not None else None,
                 **{k: form.get(k, "") for k in ("daily_time", "limit", "retries")}}
 
     @app.get("/runs/<int:run_id>")

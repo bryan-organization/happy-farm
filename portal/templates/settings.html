@@ -11,6 +11,12 @@
 <label class="check"><input type="checkbox" name="scheduled"{% if s.scheduled %} checked{% endif %}> 每日自動做</label>
 <div class="field"><label for="daily_time">開始時間（部機嘅時間）</label>
 <input type="time" id="daily_time" name="daily_time" value="{{ s.daily_time }}"></div>
+{% if s.repeat_times is not none %}
+<div class="field"><label for="repeat_times">每日最多場數（0–5）</label>
+<select id="repeat_times" name="repeat_times">
+{% for n in range(6) %}<option{% if s.repeat_times|string == n|string %} selected{% endif %} value="{{ n }}">{{ n }} 場</option>{% endfor %}
+</select></div>
+{% endif %}
 <p><small>如果新時間今日已經過咗，而之後未做過，就會即刻開始。</small></p>
 </section>
 <section class="card what">

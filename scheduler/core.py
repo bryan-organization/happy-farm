@@ -119,7 +119,8 @@ def run_in_process(bot: Bot, tasks: list[str], stop_asked: Callable[[], bool]) -
     """A process of its own, so a crash in MaaFramework cannot stop the scheduler."""
     command = [sys.executable, "-m", "runner", bot.id, *(["--only", *tasks] if tasks else [])]
     process = subprocess.Popen(command, cwd=ROOT)
-    deadline, stopping = time.monotonic() + RUN_LIMIT_SECONDS, False
+    limit = getattr(bot, "run_limit_seconds", None) or RUN_LIMIT_SECONDS
+    deadline, stopping = time.monotonic() + limit, False
     try:
         while True:
             try:

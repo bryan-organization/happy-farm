@@ -310,6 +310,30 @@ class ProgressTest(Pages):
         self.records.db.execute("update task_run set checked='left' where status='failed'")
         self.assertEqual(data.bot_view(self.root, self.records, "t")["failed"], ["hunt"])
 
+    def test_repeat_bot_shows_later_failed_round_long_running_and_status_failure(self):
+        extra = '[repeat]\ntimes = 3\ntasks = ["hunt"]\nstop_when_event_done = true\nmin_buffer_minutes = 60\n'
+        self.settings(COMMENTED.replace("[schedule]", "run_limit_seconds = 18000\n[schedule]", 1)
+                      .replace("[[task]]", extra + "[[task]]", 1))
+        # Round 1 ok, round 2 failed -> must stay visible as failed
+        run_id = self.records.start_run("t")
+        self.records.end_task(self.records.start_task(run_id, "hunt", 1), Outcome(True, seconds=10.0), checked="done")
+        self.records.end_task(self.records.start_task(run_id, "hunt", 2), Outcome(False, "timeout", seconds=10.0))
+        self.records.end_run(run_id, "failed", "failed: hunt")
+        self.assertEqual(data.bot_view(self.root, self.records, "t")["failed"], ["hunt"])
+        # Extra status failure row shows up on latest run and clears after a newer ok run
+        run_id2 = self.records.start_run("t")
+        self.records.end_task(self.records.start_task(run_id2, "活動狀態讀數", 1), Outcome(False, "ocr failed"))
+        self.records.end_run(run_id2, "failed", "failed: 活動狀態讀數")
+        self.assertIn("活動狀態讀數", data.bot_view(self.root, self.records, "t")["failed"])
+        # Long run (>3h, <5h) still detected as running using bot.run_limit_seconds
+        run_id3 = self.records.start_run("t")
+        self.records.db.execute("update run set started=? where id=?",
+                                ((datetime.now() - timedelta(hours=3, minutes=30)).isoformat(sep=" ", timespec="seconds"), run_id3))
+        self.records.start_task(run_id3, "hunt", 1)
+        view = data.bot_view(self.root, self.records, "t")
+        self.assertEqual(view["state"], "running")
+        self.assertNotIn("活動狀態讀數", view["failed"])
+
     def test_what_the_check_saw(self):
         run_id = self.run_of(("hunt", True), ("mail", True))
         self.records.db.execute("update task_run set checked='done', evidence='票 0/40' where task='hunt'")
@@ -595,6 +619,21 @@ class SettingsTest(Pages):
 
     def test_warns_when_it_would_start_at_once(self):
         self.assertIn("即刻開始", self.post("/bots/t/settings", **self.form(limit="20")).text)
+
+    def test_repeat_times_in_settings_page(self):
+        self.assertNotIn('name="repeat_times"', self.web.get("/bots/t/settings").text)
+        extra = '[repeat]\ntimes = 3  # default rounds\ntasks = ["hunt", "mail"]\n'
+        self.settings(COMMENTED.replace("[[task]]", extra + "[[task]]", 1))
+        page = self.web.get("/bots/t/settings").text
+        self.assertIn('name="repeat_times"', page)
+        self.assertRegex(page, r'<option selected value="3">3 場</option>')
+        self.records.end_run(self.records.start_run("t"), "ok")
+        answer = self.post("/bots/t/settings", **self.form(repeat_times="2"))
+        self.assertIn("已儲存", answer.text)
+        self.assertEqual(self.raw()["repeat"]["times"], 2)
+        self.assertIn("times = 2  # default rounds", self.file.read_text(encoding="utf-8"))
+        for bad in ("6", "-1", "abc"):
+            self.assertEqual(self.post("/bots/t/settings", **self.form(repeat_times=bad)).status_code, 409, bad)
 
 
 @unittest.skipUnless((ROOT / "../brown-dust-2-bot/assets/interface.json").is_file(), "needs the BrownDust2 repo")

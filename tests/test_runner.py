@@ -6,7 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -19,7 +19,7 @@ from PIL import Image, ImageDraw, ImageFont
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 os.environ["BLUE_ARCHIVE_URL"] = "http://127.0.0.1:1"  # never the real bot
 from runner import ba_check, blue_archive, check, status  # noqa: E402
-from runner.config import ConfigError, load_bot  # noqa: E402
+from runner.config import ConfigError, load_bot, next_other_schedule  # noqa: E402
 from runner import farm as farm_module  # noqa: E402
 from runner.farm import Busy, Farm, Lock, emulator_in_use  # noqa: E402
 from runner.records import Records, report  # noqa: E402
@@ -90,6 +90,46 @@ class ConfigTest(Base):
             self.settings(SETTINGS.replace(old, new, 1))
             with self.assertRaises(ConfigError, msg=new):
                 self.load()
+
+    def test_repeat_and_run_limit_settings(self):
+        extra = ('run_limit_seconds = 18000\n'
+                 '[repeat]\ntimes = 3\ntasks = ["hunt", "mail"]\nclaim_task = "mail"\n'
+                 'exchange_task = "mail"\nstop_when_event_done = true\nmin_buffer_minutes = 60\n')
+        self.settings(SETTINGS.replace("[[task]]", extra + "[[task]]", 1))
+        bot = self.load()
+        self.assertEqual(bot.run_limit_seconds, 18000)
+        self.assertEqual((bot.repeat.times, bot.repeat.tasks, bot.repeat.claim_task, bot.repeat.exchange_task,
+                          bot.repeat.stop_when_event_done, bot.repeat.min_buffer_minutes),
+                         (3, ["hunt", "mail"], "mail", "mail", True, 60))
+        for bad in ("run_limit_seconds = 30\n",
+                    '[repeat]\ntimes = 6\ntasks = ["hunt"]\n',
+                    '[repeat]\ntimes = -1\ntasks = ["hunt"]\n',
+                    '[repeat]\ntimes = true\ntasks = ["hunt"]\n',
+                    '[repeat]\ntimes = 2\ntasks = ["unknown"]\n',
+                    '[repeat]\ntimes = 2\ntasks = ["start"]\n',
+                    '[repeat]\ntimes = 2\ntasks = ["hunt"]\nexchange_task = "end"\n',
+                    '[repeat]\ntimes = 2\ntasks = ["hunt"]\nmin_buffer_minutes = -5\n'):
+            self.settings(SETTINGS.replace("[[task]]", bad + "[[task]]", 1))
+            with self.assertRaises(ConfigError, msg=bad):
+                self.load()
+
+    def test_next_other_schedule(self):
+        (self.root / "bots" / "a.toml").write_text(
+            'name = "BotA"\n[schedule]\nenabled = true\ndaily_time = "05:00"\n[emulator]\nindex = 0\n', encoding="utf-8")
+        (self.root / "bots" / "b.toml").write_text(
+            'name = "BotB"\n[schedule]\nenabled = false\ndaily_time = "17:00"\n[emulator]\nindex = 0\n', encoding="utf-8")
+        (self.root / "bots" / "c.toml").write_text(
+            'name = "BotC"\n[schedule]\nenabled = true\ndaily_time = "16:30"\n[emulator]\nindex = 1\n', encoding="utf-8")
+        (self.root / "blue_archive.toml").write_text(
+            'enabled = true\ndaily_times = ["03:00", "15:00"]\n', encoding="utf-8")
+        self.assertEqual(next_other_schedule(self.root, datetime(2026, 12, 30, 16, 0), 0, "t"),
+                         (datetime(2026, 12, 31, 3, 0), "Blue Archive"))
+        self.assertEqual(next_other_schedule(self.root, datetime(2026, 12, 30, 4, 0), 0, "t"),
+                         (datetime(2026, 12, 30, 5, 0), "BotA"))
+        self.assertEqual(next_other_schedule(self.root, datetime(2026, 12, 30, 4, 0), 0, "a"),
+                         (datetime(2026, 12, 30, 15, 0), "Blue Archive"))
+        self.assertEqual(next_other_schedule(self.root, datetime(2026, 12, 30, 16, 0), 1, "t"),
+                         (datetime(2026, 12, 30, 16, 30), "BotC"))
 
 
 class FakeSession:
@@ -699,6 +739,150 @@ class FarmTest(Base):
             Lock(self.root / "e.lock")
         lock.release()
         Lock(self.root / "e.lock").release()
+
+
+REPEAT_INTERFACE = {
+    "resource": [{"name": "x", "path": ["{PROJECT_DIR}/resource"]}],
+    "task": [{"name": "start", "entry": "Start"}, {"name": "mission", "entry": "Mission"},
+             {"name": "produce", "entry": "Produce"}, {"name": "shop", "entry": "Shop"},
+             {"name": "end", "entry": "End"}],
+    "option": {}}
+REPEAT_SETTINGS = """
+name = "EventTest"
+repo = "bot"
+package = "p"
+start_task = "start"
+end_task = "end"
+task_limit_seconds = 10
+run_limit_seconds = 18000
+retries = 0
+[repeat]
+times = 3
+tasks = ["produce", "mission"]
+claim_task = "mission"
+exchange_task = "shop"
+stop_when_event_done = true
+min_buffer_minutes = 60
+[[task]]
+name = "start"
+[[task]]
+name = "mission"
+[[task]]
+name = "produce"
+[[task]]
+name = "shop"
+[[task]]
+name = "end"
+"""
+
+
+class RepeatFarmTest(Base):
+    def setUp(self):
+        super().setUp()
+        (self.root / "bot" / "assets" / "interface.json").write_text(json.dumps(REPEAT_INTERFACE), encoding="utf-8")
+        (self.root / "bot" / "assets" / "status.json").write_text('{"pages": []}', encoding="utf-8")
+        self.settings(REPEAT_SETTINGS)
+        patch = mock.patch.object(blue_archive, "state", return_value=blue_archive.CLOSED)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def run_event(self, statuses, *, bad=None, times=3, now=datetime(2026, 12, 30, 16, 0),
+                  next_schedule=None, full=True):
+        self.settings(REPEAT_SETTINGS.replace("times = 3", f"times = {times}", 1))
+        bot = self.load()
+        records = Records(self.root / "records")
+        self.addCleanup(records.db.close)
+        session = FakeSession(bad or {})
+        run_id = records.start_run("t", full=full)
+        readings = list(statuses)
+        clock = [now] if isinstance(now, datetime) else list(now)
+
+        def current_time():
+            return clock.pop(0) if len(clock) > 1 else clock[0]
+
+        def fake_collect(sess, rule):
+            return readings.pop(0) if readings else {}
+
+        with mock.patch.object(farm_module.status, "collect", side_effect=fake_collect):
+            farm = Farm(bot, records, session, FakeEmulator(), now=current_time,
+                        next_schedule=next_schedule or (lambda cur: (cur + timedelta(hours=5), "BA")))
+            failed = farm.run(run_id, bot.tasks, full=full)
+        records.end_run(run_id, "failed" if failed else "ok", "failed: " + ", ".join(failed) if failed else "")
+        return session, failed, records.last_run("t"), records
+
+    def test_precheck_skips_when_no_event_or_expired(self):
+        for found in ({"活動代幣": {"value": None}},
+                      {"活動代幣": {"value": 100, "need": 500, "until": "2026-12-29"}}):
+            session, failed, _, _ = self.run_event([found])
+            self.assertEqual((session.calls, failed), (["start", "end"], []))
+
+    def test_precheck_cleared_only_claims_mission(self):
+        session, failed, _, _ = self.run_event([{"活動代幣": {"value": 100, "need": 0, "until": "2027-01-06"}}])
+        self.assertEqual((session.calls, failed), (["start", "mission", "end"], []))
+
+    def test_precheck_enough_exchanges_without_produce(self):
+        session, failed, _, _ = self.run_event([
+            {"活動代幣": {"value": 1700, "need": 1640, "until": "2027-01-06"}},
+            {"活動代幣": {"value": 60, "need": 0, "until": "2027-01-06"}}])
+        self.assertEqual((session.calls, failed), (["start", "mission", "shop", "end"], []))
+
+    def test_precheck_ocr_failure_stops_conservatively(self):
+        for bad_status in ({}, {"活動代幣": {"value": 440, "until": "2027-01-06"}}):
+            session, failed, (run, rows), _ = self.run_event([bad_status])
+            self.assertEqual((session.calls, failed), (["start", "end"], [farm_module.EVENT_STATUS_TASK]))
+            self.assertEqual(run["status"], "failed")
+            self.assertTrue(any(r["task"] == farm_module.EVENT_STATUS_TASK and r["status"] == "failed" for r in rows))
+
+    def test_stops_early_when_tokens_become_enough_after_round_2(self):
+        session, failed, (_, rows), records = self.run_event([
+            {"活動代幣": {"value": 400, "need": 1600, "until": "2027-01-06"}},
+            {"活動代幣": {"value": 1000, "need": 1600, "until": "2027-01-06"}},
+            {"活動代幣": {"value": 1650, "need": 1600, "until": "2027-01-06"}},
+            {"活動代幣": {"value": 50, "need": 0, "until": "2027-01-06"}}])
+        self.assertEqual((session.calls, failed),
+                         (["start", "produce", "mission", "produce", "mission", "shop", "end"], []))
+        attempts = [r["attempt"] for r in rows if r["task"] == "produce"]
+        self.assertEqual(attempts, [1, 2])
+        self.assertEqual(records.newest_status("t")["活動代幣"]["need"], 0)
+
+    def test_produce_failure_stops_remaining_rounds_without_retry(self):
+        session, failed, _, _ = self.run_event(
+            [{"活動代幣": {"value": 400, "need": 1600, "until": "2027-01-06"}},
+             {"活動代幣": {"value": 900, "need": 1600, "until": "2027-01-06"}}],
+            bad={"produce": [True, False]})
+        self.assertEqual((session.calls, failed), (["start", "produce", "mission", "produce", "end"], ["produce"]))
+
+    def test_post_round_ocr_failure_stops_conservatively(self):
+        session, failed, _, _ = self.run_event([
+            {"活動代幣": {"value": 400, "need": 1600, "until": "2027-01-06"}},
+            {"活動代幣": {"value": 900, "until": "2027-01-06"}}])
+        self.assertEqual((session.calls, failed),
+                         (["start", "produce", "mission", "end"], [farm_module.EVENT_STATUS_TASK]))
+
+    def test_stops_before_next_round_when_buffer_is_too_short(self):
+        times_left = [90, 45]  # minutes before next scheduled bot before round 1 and round 2
+        session, failed, _, _ = self.run_event(
+            [{"活動代幣": {"value": 400, "need": 1600, "until": "2027-01-06"}}] * 3,
+            next_schedule=lambda cur: (cur + timedelta(minutes=times_left.pop(0)), "Blue Archive"))
+        self.assertEqual((session.calls, failed), (["start", "produce", "mission", "end"], []))
+
+    def test_last_day_fallback_exchanges_remaining_tokens(self):
+        session, failed, _, _ = self.run_event(
+            [{"活動代幣": {"value": 400, "need": 1600, "until": "2026-12-30"}},
+             {"活動代幣": {"value": 900, "need": 1600, "until": "2026-12-30"}},
+             {"活動代幣": {"value": 20, "need": 720, "until": "2026-12-30"}}],
+            times=1)
+        self.assertEqual((session.calls, failed), (["start", "produce", "mission", "shop", "end"], []))
+        # With times = 0 on last day: still claims mission and exchanges
+        session0, failed0, _, _ = self.run_event(
+            [{"活動代幣": {"value": 400, "need": 1600, "until": "2026-12-30"}},
+             {"活動代幣": {"value": 10, "need": 1200, "until": "2026-12-30"}}],
+            times=0)
+        self.assertEqual((session0.calls, failed0), (["start", "mission", "shop", "end"], []))
+
+    def test_partial_only_run_skips_repeat_loop(self):
+        session, failed, _, _ = self.run_event([], full=False)
+        self.assertEqual((session.calls, failed), (["start", "mission", "produce", "shop", "end"], []))
 
 
 if __name__ == "__main__":

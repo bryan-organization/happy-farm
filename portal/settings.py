@@ -13,7 +13,7 @@ from pathlib import Path
 
 import tomlkit
 
-from runner.config import ROOT
+from runner.config import MAX_REPEAT_TIMES, ROOT
 
 MAX_LIMIT = 3 * 3600   # the scheduler ends a run after that
 KEEP_BACKUPS = 50
@@ -48,9 +48,12 @@ def read(root: Path, bot_id: str, data: bytes | None = None) -> dict:
                       "limit": item.get("limit_seconds"), "options": options,
                       "fixed": item["name"] in (raw["start_task"], raw["end_task"])})
     schedule = raw.get("schedule", {})
+    repeat = raw.get("repeat")
+    repeat_times = repeat.get("times") if isinstance(repeat, dict) and "times" in repeat else None
     return {"version": version(data), "name": raw["name"], "tasks": tasks,
             "scheduled": bool(schedule) and schedule.get("enabled", True),
             "daily_time": schedule.get("daily_time", ""),
+            "repeat_times": repeat_times,
             "limit": raw.get("task_limit_seconds", 300), "retries": raw.get("retries", 1)}
 
 
@@ -80,7 +83,10 @@ def wanted(form, current: dict) -> dict:
         tasks.append({**task, "options": options,
                       "enabled": task["enabled"] if task["fixed"] else f"enabled-{i}" in form,
                       "limit": _number(form, f"limit-{i}", f"{task['name']}嘅時限", 10, MAX_LIMIT, empty=True)})
+    repeat_times = (_number(form, "repeat_times", "每日最多場數", 0, MAX_REPEAT_TIMES)
+                    if current.get("repeat_times") is not None else None)
     return {**current, "tasks": tasks, "scheduled": scheduled, "daily_time": daily,
+            "repeat_times": repeat_times,
             "limit": _number(form, "limit", "預設時限", 10, MAX_LIMIT),
             "retries": _number(form, "retries", "重試次數", 0, 5)}
 
@@ -98,6 +104,10 @@ def edit(text: str, old: dict, new: dict) -> str:
         doc["schedule"]["enabled"] = new["scheduled"]
         if new["daily_time"] != old["daily_time"]:
             doc["schedule"]["daily_time"] = new["daily_time"]
+    if new.get("repeat_times") != old.get("repeat_times"):
+        if "repeat" not in doc:
+            raise SettingsError("設定檔冇 [repeat] 呢部分，請先喺檔案加返")
+        doc["repeat"]["times"] = new["repeat_times"]
     for item, before, after in zip(doc["task"], old["tasks"], new["tasks"]):
         if after["enabled"] != before["enabled"]:
             item["enabled"] = after["enabled"]
