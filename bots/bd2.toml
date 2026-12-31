@@ -38,6 +38,10 @@ name = "裝備分解"
 name = "裝備煉製"
 
 [[task]]
+name = "活動普通關開荒"
+limit_seconds = 600
+
+[[task]]
 name = "活動每日戰鬥"
 
 [[task]]
