@@ -34,7 +34,8 @@ SCHEDULER = "scheduler"
 BA_DAY = "blue_archive.day"                 # state: the newest of its daily times that was dealt with
 BA_RESTARTS = "blue_archive.restarts"       # state: that daily time, and how often its bot was started again after a crash
 BA_CHECKING = "blue_archive.checking"       # state: not empty while its game is being checked
-BA_SOON = timedelta(minutes=30)             # that bot stays on when its next task is this near, such as another try
+BA_SOON = timedelta(minutes=15)             # that bot stays on when its next task is this near (e.g. 1 min PVP CD, 10 min retry)
+BA_MAX_SESSION = timedelta(minutes=90)      # hard cap per session when idle, breaking any short-retry loop
 STOPPED = 3                                 # exit code of the runner
 RUNNER_CODES = (0, 1, 2, STOPPED)            # it ended by itself, see runner/__main__.py
 
@@ -148,6 +149,7 @@ class Scheduler:
         self.close_ba_game = close_ba_game or (lambda: MuMu(ba.EMULATOR).stop_package(ba.PACKAGE))
         self.not_before: dict[str, datetime] = {}
         self.off_since: datetime | None = None
+        self.ba_started: datetime | None = None  # when the Blue Archive bot was last seen on
         self.holding = False  # this scheduler stopped the Blue Archive bot
         # A file, so that a scheduler that was killed still gives the emulator back when it starts again
         self.borrowed = records.folder / "blue_archive_stopped"
@@ -198,7 +200,12 @@ class Scheduler:
         """Knows for how long that bot has been off, so that a run can often start at once."""
         if self.holding:
             return
-        self.off_since = (self.off_since or datetime.now()) if self.ba.is_off() else None
+        if self.ba.is_off():
+            self.off_since = self.off_since or datetime.now()
+            self.ba_started = None
+        else:
+            self.off_since = None
+            self.ba_started = self.ba_started or datetime.now()
 
     def requests(self, target: str, *actions: str) -> list:
         return [r for r in self.records.waiting_requests() if r["target"] == target and r["action"] in actions]
@@ -252,6 +259,8 @@ class Scheduler:
                 self.records.set_state(BA_DAY, max(last_time(t, datetime.now()) for t in daily_times).isoformat())
                 set_ba_restarts(self.records, MAX_BA_RESTARTS)  # also when it had crashed
             done = self.ba.is_off() or self.ba.stop()
+            if done:
+                self.ba_started = None
             message = "" if done else "the Blue Archive bot does not stop"
         elif emulator_in_use(self.records.folder, self.ba.EMULATOR):
             return  # after the run
@@ -263,6 +272,7 @@ class Scheduler:
             if done:
                 self.borrowed.unlink(missing_ok=True)
                 self.holding, self.off_since = False, None
+                self.ba_started = self.ba_started or datetime.now()
         self.records.end_request(request["id"], "done" if done else "refused", message)
 
     def start_blue_archive_daily(self) -> None:
@@ -292,6 +302,7 @@ class Scheduler:
             return  # it does not answer now
         self.borrowed.unlink(missing_ok=True)
         self.holding, self.off_since = False, None
+        self.ba_started = self.ba_started or now
         self.records.set_state(BA_DAY, due)
 
     def restart_blue_archive(self) -> None:
@@ -313,6 +324,7 @@ class Scheduler:
         self.close_game()
         if self.ba.start():
             self.holding, self.off_since = False, None
+            self.ba_started = self.ba_started or datetime.now()
         else:
             log.error("The Blue Archive bot does not start, trying again in 5 minutes")
             self.ba_not_before = datetime.now() + timedelta(minutes=5)
@@ -324,15 +336,22 @@ class Scheduler:
         state, answer = self.ba.details()
         if state != self.ba.IDLE:
             return
+        now = datetime.now()
+        self.ba_started = self.ba_started or now
+        too_long = now - self.ba_started >= BA_MAX_SESSION
         following = next_task(answer)
-        if following and following - datetime.now() <= BA_SOON:
+        if not too_long and following and following - now <= BA_SOON:
             return
-        log.info("Blue Archive: its tasks are done, stopping its bot until its next time")
+        if too_long:
+            log.warning("Blue Archive: on for over %d minutes, stopping its bot until its next time",
+                        int(BA_MAX_SESSION.total_seconds() // 60))
+        else:
+            log.info("Blue Archive: its tasks are done, stopping its bot until its next time")
         if not self.ba.stop():
             log.error("The Blue Archive bot does not stop, trying again later")
             return
         self.borrowed.unlink(missing_ok=True)
-        self.holding, self.off_since = False, datetime.now() - OFF_FOR  # it is not just starting, a run can begin
+        self.holding, self.off_since, self.ba_started = False, now - OFF_FOR, None  # it is not just starting, a run can begin
         self.check_blue_archive()
         self.close_game()
 

@@ -503,6 +503,50 @@ class SchedulerTest(unittest.TestCase):
         scheduler.tick()
         self.assertEqual((ba.calls, scheduler.borrowed.exists()), (["stop", "stop", "close game"], False))
 
+    def test_blue_archive_rests_on_30_min_retry_but_waits_for_1_and_10_min(self):
+        ba = FakeBA(FakeBA.IDLE)
+        scheduler = self.daily(ba, days_ago=0)
+        for minutes in (1, 10):
+            ba.following = [datetime.now() + timedelta(minutes=minutes)]
+            scheduler.tick()
+            self.assertEqual(ba.calls, [], f"should wait for {minutes} min task")
+        # 30-minute ClearAP/EventMission retry is beyond BA_SOON (15 min), so rest immediately
+        ba.following = [datetime.now() + timedelta(minutes=30)]
+        scheduler.tick()
+        self.assertEqual(ba.calls, ["stop", "close game"])
+        self.assertIsNone(scheduler.ba_started)
+
+    def test_blue_archive_stops_after_max_session_even_with_short_retry(self):
+        ba = FakeBA(FakeBA.IDLE)
+        scheduler = self.daily(ba, days_ago=0)
+        ba.following = [datetime.now() + timedelta(minutes=1)]
+        scheduler.tick()
+        self.assertEqual(ba.calls, [])
+        self.assertIsNotNone(scheduler.ba_started)
+        # After BA_MAX_SESSION (90 min) while IDLE, force rest to break any 1/10 min retry loop
+        scheduler.ba_started = datetime.now() - core.BA_MAX_SESSION
+        scheduler.tick()
+        self.assertEqual(ba.calls, ["stop", "close game"])
+        self.assertIsNone(scheduler.ba_started)
+
+    def test_blue_archive_max_session_does_not_interrupt_busy_or_manual_fresh_start(self):
+        ba = FakeBA(FakeBA.BUSY)
+        scheduler = self.daily(ba, days_ago=0)
+        ba.following = [datetime.now() + timedelta(minutes=1)]
+        scheduler.ba_started = datetime.now() - core.BA_MAX_SESSION - timedelta(minutes=10)
+        scheduler.tick()
+        self.assertEqual(ba.calls, [])  # never stops while BUSY
+        # Manual start resets ba_started so a freshly started session is not immediately stopped
+        ba.now = ba.STOPPED
+        scheduler.tick()
+        self.assertIsNone(scheduler.ba_started)
+        self.records.ask(core.BLUE_ARCHIVE, "start")
+        scheduler.tick()
+        self.assertEqual(ba.calls, ["start"])
+        ba.now = ba.IDLE
+        scheduler.tick()
+        self.assertEqual(ba.calls, ["start"])  # fresh session still waits for 1-min task
+
     def test_blue_archive_does_not_rest_without_times_or_during_a_run(self):
         ba = FakeBA(FakeBA.IDLE)
         scheduler = self.daily(ba, days_ago=0)

@@ -74,10 +74,11 @@ python -m venv .venv
   maintenance, the others wait too. A Blue Archive bot that you stopped yourself stays stopped;
   the scheduler only makes sure for 5 minutes that it is not just starting.
 - **Blue Archive twice a day**: at each of `daily_times` in `blue_archive.toml` the scheduler starts that bot if it is off, and
-  has the portal open its program if that is closed. The bot does what is due. When its next task is more than 30 minutes
-  away, the scheduler stops it and closes its game until the next of these times, also when you started it yourself. If you
-  stop it, it stays off until the next one. If the PC was off at that time, it starts as soon as it can. If it ends with a
-  problem, such as a game that hangs on a black screen, its game is closed and it starts again, 3 times for each of its times.
+  has the portal open its program if that is closed. The bot does what is due. When its next task is more than 15 minutes
+  away (or it has been on for more than 90 minutes while idle), the scheduler stops it and closes its game until the next of
+  these times, also when you started it yourself. If you stop it, it stays off until the next one. If the PC was off at that
+  time, it starts as soon as it can. If it ends with a problem, such as a game that hangs on a black screen, its game is
+  closed and it starts again, 3 times for each of its times.
 - **Check of Blue Archive**: after it stopped that bot and before it closes the game, the scheduler has the game checked
   (`runner/ba_check.py`, about 5 minutes). `tasks/check.py` in that bot's repo opens the pages and reads them, the same rules decide.
   What is left is shown as failed, but not tried again. By hand, with the game open and the bot stopped:
