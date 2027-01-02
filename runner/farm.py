@@ -5,7 +5,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import blue_archive, check, status
-from .config import ROOT, Bot, Task, next_other_schedule
+from .config import ROOT, UNTIL_DONE, Bot, Task, next_other_schedule
 from .emulator import EmulatorError, MuMu
 from .records import Records
 from .session import Outcome, Session, SessionError, Stopped
@@ -14,6 +14,7 @@ log = logging.getLogger("runner")
 LEFT_REASON = "the game shows that something is left: "
 EVENT_TOKEN = "活動代幣"
 EVENT_STATUS_TASK = "活動狀態讀數"
+MAX_UNTIL_DONE_ROUNDS = 12
 
 
 class Busy(Exception):
@@ -153,6 +154,26 @@ class Farm:
         last_day = any(v.get("until") and v["until"] <= today and v["value"] > 0 and v["need"] > 0 for v in active)
         return "more", last_day
 
+    @staticmethod
+    def _active_tokens(found: dict, today: str) -> dict[str, tuple[int, int]]:
+        """Extract active (value, need) pairs for event tokens to detect zero-gain rounds."""
+        active = {}
+        for k, v in found.items():
+            if not k.startswith(EVENT_TOKEN):
+                continue
+            val, need = v.get("value"), v.get("need")
+            if v.get("until") and v["until"] < today:
+                continue
+            if isinstance(val, int) and not isinstance(val, bool) and isinstance(need, int) and not isinstance(need, bool):
+                active[k] = (val, need)
+        return active
+
+    @staticmethod
+    def _no_token_gain(before: dict[str, tuple[int, int]], after: dict[str, tuple[int, int]]) -> bool:
+        """True when every common active token failed to gain value and failed to reduce shop need."""
+        common = [k for k in after if k in before]
+        return bool(common) and all(after[k][0] <= before[k][0] and after[k][1] >= before[k][1] for k in common)
+
     def _record_status_failure(self, run_id: int, reason: str, failed: list[str]) -> None:
         row = self.records.start_task(run_id, EVENT_STATUS_TASK, 1)
         self.records.end_task(row, Outcome(False, reason))
@@ -180,9 +201,11 @@ class Farm:
                 return False
             return True
 
-        def check_event() -> tuple[str, bool]:
+        def check_event() -> tuple[str, bool, dict[str, tuple[int, int]]]:
+            today = f"{self.now():%Y-%m-%d}"
             found = look_at_status(self.bot, self.records, self.session)
-            return self._event_state(found, f"{self.now():%Y-%m-%d}")
+            state, last_day = self._event_state(found, today)
+            return state, last_day, self._active_tokens(found, today)
 
         def finish() -> list[str]:
             if end in enabled and not self.attempt(run_id, enabled[end], 1):
@@ -196,9 +219,9 @@ class Farm:
                 log.error("The game does not start, so the other tasks are skipped")
                 return finish()
 
-        state, last_day = "more", False
+        state, last_day, prev_tokens = "more", False, {}
         if repeat.stop_when_event_done:
-            state, last_day = check_event()
+            state, last_day, prev_tokens = check_event()
             if state == "unknown":
                 self._record_status_failure(run_id, "讀唔到活動代幣或商店需求，已保守停止避免浪費 AP", failed)
                 return finish()
@@ -216,10 +239,12 @@ class Farm:
                 look_at_status(self.bot, self.records, self.session)
                 return finish()
 
+        max_rounds = MAX_UNTIL_DONE_ROUNDS if repeat.times == UNTIL_DONE else repeat.times
         rounds_done = 0
         exchanged = False
         aborted = False
-        for round_no in range(1, repeat.times + 1):
+        for round_no in range(1, max_rounds + 1):
+            label = f"{round_no} (until_done)" if repeat.times == UNTIL_DONE else f"{round_no}/{repeat.times}"
             check_blue_archive(self.bot)
             if self.records.stop_asked(run_id):
                 raise Stopped
@@ -229,10 +254,10 @@ class Farm:
                     when, who = upcoming
                     remaining = (when - self.now()).total_seconds() / 60
                     if remaining < repeat.min_buffer_minutes:
-                        log.info("Only %.0f min before %s (%s), stopping before round %d/%d",
-                                 remaining, who, when.strftime("%H:%M"), round_no, repeat.times)
+                        log.info("Only %.0f min before %s (%s), stopping before round %s",
+                                 remaining, who, when.strftime("%H:%M"), label)
                         break
-            log.info("Event farming: starting round %d/%d", round_no, repeat.times)
+            log.info("Event farming: starting round %s", label)
             primary, *followups = repeat.tasks
             if not run_one(primary, attempt=round_no):
                 aborted = True
@@ -241,21 +266,26 @@ class Farm:
                 run_one(followup, attempt=round_no)
             rounds_done += 1
             if repeat.stop_when_event_done:
-                state, last_day = check_event()
+                state, last_day, curr_tokens = check_event()
                 if state == "unknown":
                     self._record_status_failure(
                         run_id, f"第 {round_no} 場後讀唔到活動代幣或商店需求，已保守停止", failed)
                     aborted = True
                     break
                 if state in ("none", "cleared"):
-                    log.info("Event done (%s) after round %d/%d, stopping", state, round_no, repeat.times)
+                    log.info("Event done (%s) after round %s, stopping", state, label)
                     break
                 if state == "enough":
-                    log.info("Event tokens enough after round %d/%d, exchanging and stopping", round_no, repeat.times)
+                    log.info("Event tokens enough after round %s, exchanging and stopping", label)
                     run_one(repeat.exchange_task)
                     exchanged = True
                     look_at_status(self.bot, self.records, self.session)
                     break
+                if self._no_token_gain(prev_tokens, curr_tokens):
+                    log.warning("No event token gain after round %s (%s -> %s); farming period likely ended, stopping",
+                                label, prev_tokens, curr_tokens)
+                    break
+                prev_tokens = curr_tokens
 
         if repeat.stop_when_event_done and not aborted and not exchanged and state == "more" and last_day:
             log.info("Last day of event shop, exchanging remaining tokens")

@@ -7,6 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 MAX_REPEAT_TIMES = 5
+UNTIL_DONE = "until_done"
 
 
 class ConfigError(Exception):
@@ -26,7 +27,7 @@ class Task:
 
 @dataclass
 class Repeat:
-    times: int
+    times: int | str
     tasks: list[str]
     claim_task: str = ""
     exchange_task: str = ""
@@ -136,8 +137,10 @@ def load_bot(bot_id: str, root: Path = ROOT, path: Path | None = None) -> Bot:
         if not isinstance(rep, dict):
             raise ConfigError("[repeat] must be a table")
         times = rep.get("times")
-        if not isinstance(times, int) or isinstance(times, bool) or not 0 <= times <= MAX_REPEAT_TIMES:
-            raise ConfigError(f"[repeat].times must be an integer between 0 and {MAX_REPEAT_TIMES}")
+        valid_times = (times == UNTIL_DONE
+                       or (isinstance(times, int) and not isinstance(times, bool) and 0 <= times <= MAX_REPEAT_TIMES))
+        if not valid_times:
+            raise ConfigError(f"[repeat].times must be 0..{MAX_REPEAT_TIMES} or {UNTIL_DONE!r}")
         rep_tasks = rep.get("tasks")
         if not isinstance(rep_tasks, list) or not rep_tasks or not all(isinstance(n, str) for n in rep_tasks):
             raise ConfigError("[repeat].tasks must be a non-empty list of task names")
@@ -154,6 +157,8 @@ def load_bot(bot_id: str, root: Path = ROOT, path: Path | None = None) -> Bot:
         stop_done = rep.get("stop_when_event_done", True)
         if not isinstance(stop_done, bool):
             raise ConfigError("[repeat].stop_when_event_done must be a boolean")
+        if times == UNTIL_DONE and not stop_done:
+            raise ConfigError(f"[repeat].times = {UNTIL_DONE!r} requires stop_when_event_done = true")
         repeat = Repeat(times, list(rep_tasks), claim_task, exchange_task, stop_done, min_buffer)
 
     return Bot(bot_id, raw["name"], repo, raw["package"], resources, emulator.get("index", 0),

@@ -156,13 +156,35 @@ class Records:
             self.db.execute("insert into status (created, bot, found) values (?,?,?)",
                             (now(), bot_id, json.dumps(found, ensure_ascii=False)))
 
-    def newest_status(self, bot_id: str) -> dict[str, dict]:
-        """The newest reading of each number, with when that was."""
+    def newest_status(self, bot_id: str | list[str]) -> dict[str, dict]:
+        """The newest reading of each number, with when that was. Accepts one bot id or sibling bot ids sharing a game."""
+        bots = [bot_id] if isinstance(bot_id, str) else list(bot_id)
+        if not bots:
+            return {}
+        marks = ",".join("?" * len(bots))
         found: dict[str, dict] = {}
-        for row in self.db.execute("select * from status where bot=? order by id desc limit 60", (bot_id,)):
+        for row in self.db.execute(f"select * from status where bot in ({marks}) order by id desc limit 120", bots):
             for name, value in json.loads(row["found"]).items():
                 found.setdefault(name, {**value, "when": row["created"]})
         return found
+
+    def event_peaks(self, bot_ids: str | list[str]) -> dict[tuple[str, str], int]:
+        """Highest shop `need` ever seen for each (token_name, until) across the given bot ids."""
+        bots = [bot_ids] if isinstance(bot_ids, str) else list(bot_ids)
+        if not bots:
+            return {}
+        marks = ",".join("?" * len(bots))
+        peaks: dict[tuple[str, str], int] = {}
+        for row in self.db.execute(f"select found from status where bot in ({marks}) order by id desc limit 400", bots):
+            for name, value in json.loads(row["found"]).items():
+                if not isinstance(value, dict) or value.get("value") is None:
+                    continue
+                until, need = value.get("until"), value.get("need")
+                if until and isinstance(need, int) and not isinstance(need, bool):
+                    key = (name, until)
+                    if need > peaks.get(key, -1):
+                        peaks[key] = need
+        return peaks
 
     def last_run(self, bot_id: str, full_only: bool = False):
         run = self.db.execute("select * from run where bot=? and is_full>=? order by id desc limit 1",

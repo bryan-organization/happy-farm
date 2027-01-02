@@ -35,8 +35,13 @@
 {% for i in h.tokens %}
 {% if i.value is none %}<p>{{ i.name }}：而家冇{{ old(i) }}</p>
 {% else %}<div class="token"><span>{{ i.name }}{% if i.until %} <small>到 {{ i.until[5:] }}</small>{% endif %}</span>
-<span{% if i.enough %} class="good-text"{% endif %}>{{ i.value | amount }}{% if i.need %} / {{ i.need | amount }}{% if i.enough %} 夠換{% endif %}{% elif i.need == 0 %} 換晒{% else %} <small>需要幾多讀唔到</small>{% endif %}{{ old(i) }}</span>
-{% if i.need %}<progress{% if i.enough %} class="good"{% endif %} max="{{ i.need }}" value="{{ [i.value, i.need] | min }}" aria-label="{{ i.name }}"></progress>{% endif %}</div>{% endif %}
+<span{% if i.enough or i.need == 0 %} class="good-text"{% endif %}>
+{%- if i.need is none %}{{ i.value | amount }} <small>需要幾多讀唔到</small>
+{%- elif i.need == 0 %}{% if i.total %}{{ i.total | amount }} / {{ i.total | amount }}（100% 換晒）{% if i.value %} <small>餘 {{ i.value | amount }}</small>{% endif %}{% else %}{{ i.value | amount }} 換晒{% endif %}
+{%- elif i.enough %}{% if i.spent %}{{ i.done | amount }} / {{ i.total | amount }}（100% 夠換） <small>手頭 {{ i.value | amount }}・餘需 {{ i.need | amount }}</small>{% else %}{{ i.value | amount }} / {{ i.need | amount }} 夠換{% endif %}
+{%- else %}{{ i.done | amount }} / {{ i.total | amount }}（{{ i.pct }}%）{% if i.spent %} <small>手頭 {{ i.value | amount }}・餘需 {{ i.need | amount }}</small>{% endif %}
+{%- endif %}{{ old(i) }}</span>
+{% if i.total %}<progress{% if i.enough or i.need == 0 %} class="good"{% endif %} max="{{ i.total }}" value="{{ i.done }}" aria-label="{{ i.name }}"></progress>{% endif %}</div>{% endif %}
 {% endfor %}
 <small class="block">{{ h.when | clock }} 喺遊戲入面拎</small>
 {% else %}<small class="block">石、錢、活動代幣：未拎過，下次做完每日任務就會有。</small>{% endif %}

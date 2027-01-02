@@ -105,6 +105,8 @@ class ConfigTest(Base):
                     '[repeat]\ntimes = 6\ntasks = ["hunt"]\n',
                     '[repeat]\ntimes = -1\ntasks = ["hunt"]\n',
                     '[repeat]\ntimes = true\ntasks = ["hunt"]\n',
+                    '[repeat]\ntimes = "forever"\ntasks = ["hunt"]\n',
+                    '[repeat]\ntimes = "until_done"\ntasks = ["hunt"]\nstop_when_event_done = false\n',
                     '[repeat]\ntimes = 2\ntasks = ["unknown"]\n',
                     '[repeat]\ntimes = 2\ntasks = ["start"]\n',
                     '[repeat]\ntimes = 2\ntasks = ["hunt"]\nexchange_task = "end"\n',
@@ -112,6 +114,9 @@ class ConfigTest(Base):
             self.settings(SETTINGS.replace("[[task]]", bad + "[[task]]", 1))
             with self.assertRaises(ConfigError, msg=bad):
                 self.load()
+        until_done = '[repeat]\ntimes = "until_done"\ntasks = ["hunt"]\nstop_when_event_done = true\n'
+        self.settings(SETTINGS.replace("[[task]]", until_done + "[[task]]", 1))
+        self.assertEqual(self.load().repeat.times, "until_done")
 
     def test_next_other_schedule(self):
         (self.root / "bots" / "a.toml").write_text(
@@ -788,7 +793,8 @@ class RepeatFarmTest(Base):
 
     def run_event(self, statuses, *, bad=None, times=3, now=datetime(2026, 12, 30, 16, 0),
                   next_schedule=None, full=True):
-        self.settings(REPEAT_SETTINGS.replace("times = 3", f"times = {times}", 1))
+        val = f'"{times}"' if isinstance(times, str) else str(times)
+        self.settings(REPEAT_SETTINGS.replace("times = 3", f"times = {val}", 1))
         bot = self.load()
         records = Records(self.root / "records")
         self.addCleanup(records.db.close)
@@ -862,9 +868,46 @@ class RepeatFarmTest(Base):
     def test_stops_before_next_round_when_buffer_is_too_short(self):
         times_left = [90, 45]  # minutes before next scheduled bot before round 1 and round 2
         session, failed, _, _ = self.run_event(
-            [{"活動代幣": {"value": 400, "need": 1600, "until": "2027-01-06"}}] * 3,
+            [{"活動代幣": {"value": 400, "need": 1600, "until": "2027-01-06"}},
+             {"活動代幣": {"value": 800, "need": 1600, "until": "2027-01-06"}}],
             next_schedule=lambda cur: (cur + timedelta(minutes=times_left.pop(0)), "Blue Archive"))
         self.assertEqual((session.calls, failed), (["start", "produce", "mission", "end"], []))
+
+    def test_until_done_runs_past_three_rounds_until_enough(self):
+        session, failed, (_, rows), _ = self.run_event([
+            {"活動代幣": {"value": 100, "need": 1000, "until": "2027-01-06"}},
+            {"活動代幣": {"value": 350, "need": 1000, "until": "2027-01-06"}},
+            {"活動代幣": {"value": 600, "need": 1000, "until": "2027-01-06"}},
+            {"活動代幣": {"value": 850, "need": 1000, "until": "2027-01-06"}},
+            {"活動代幣": {"value": 1100, "need": 1000, "until": "2027-01-06"}},
+            {"活動代幣": {"value": 100, "need": 0, "until": "2027-01-06"}}],
+            times="until_done")
+        self.assertEqual(failed, [])
+        self.assertEqual(session.calls.count("produce"), 4)
+        self.assertEqual(session.calls[-2:], ["shop", "end"])
+        self.assertEqual([r["attempt"] for r in rows if r["task"] == "produce"], [1, 2, 3, 4])
+
+    def test_zero_token_gain_emergency_brake(self):
+        # Farming period ended while shop still open (until > today): stop after round 1 without burning more AP
+        session, failed, _, _ = self.run_event([
+            {"活動代幣": {"value": 112, "need": 800, "until": "2027-01-06"}},
+            {"活動代幣": {"value": 112, "need": 800, "until": "2027-01-06"}}],
+            times="until_done")
+        self.assertEqual((session.calls, failed), (["start", "produce", "mission", "end"], []))
+        # On last day (until == today): still stops produce after round 1, and triggers last-day shop exchange
+        session_last, failed_last, _, _ = self.run_event([
+            {"活動代幣": {"value": 112, "need": 800, "until": "2026-12-30"}},
+            {"活動代幣": {"value": 112, "need": 800, "until": "2026-12-30"}},
+            {"活動代幣": {"value": 12, "need": 700, "until": "2026-12-30"}}],
+            times="until_done")
+        self.assertEqual((session_last.calls, failed_last), (["start", "produce", "mission", "shop", "end"], []))
+
+    def test_until_done_respects_safety_cap(self):
+        readings = [{"活動代幣": {"value": i * 10, "need": 99999, "until": "2027-01-06"}}
+                    for i in range(farm_module.MAX_UNTIL_DONE_ROUNDS + 5)]
+        session, failed, _, _ = self.run_event(readings, times="until_done", next_schedule=lambda cur: None)
+        self.assertEqual(failed, [])
+        self.assertEqual(session.calls.count("produce"), farm_module.MAX_UNTIL_DONE_ROUNDS)
 
     def test_last_day_fallback_exchanges_remaining_tokens(self):
         session, failed, _, _ = self.run_event(

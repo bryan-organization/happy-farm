@@ -209,6 +209,29 @@ class ProgressTest(Pages):
         self.has("2026-01-04 08:00:00", 活動代幣={"value": 5, "need": 9, "until": "2026-01-05"})
         self.assertEqual(tokens(), [])
 
+    def test_monotonic_event_progress_shared_package_and_new_event_reset(self):
+        until1 = f"{datetime.now() + timedelta(days=5):%Y-%m-%d}"
+        until2 = f"{datetime.now() + timedelta(days=15):%Y-%m-%d}"
+        # Second bot sharing the exact same package ("p")
+        (self.root / "bots" / "t2.toml").write_text(COMMENTED.replace('name = "Test"', 'name = "TestEvent"'), encoding="utf-8")
+        # Bot t sees peak shop total 1,640
+        self.has("2026-01-01 05:00:00", bot="t", 活動代幣={"value": 440, "need": 1640, "until": until1})
+        # Bot t2 later sees 112 in hand and 1,254 remaining (386 already spent)
+        self.has("2026-01-02 21:00:00", bot="t2", 活動代幣={"value": 112, "need": 1254, "until": until1})
+        for bot_id in ("t", "t2"):
+            token = data.status_view(self.records, bot_id, self.root)["tokens"][0]
+            self.assertEqual((token["total"], token["spent"], token["done"], token["pct"]), (1640, 386, 498, 30))
+            text = re.sub(r"<[^>]+>|\s+", "", self.web.get(f"/bots/{bot_id}").text)
+            self.assertIn("498/1,640（30%）手頭112・餘需1,254", text)
+        # Once fully cleared (need=0) with 21 left over -> 100% 換晒 餘 21
+        self.has("2026-01-03 21:00:00", bot="t2", 活動代幣={"value": 21, "need": 0, "until": until1})
+        text = re.sub(r"<[^>]+>|\s+", "", self.web.get("/bots/t").text)
+        self.assertIn("1,640/1,640（100%換晒）餘21", text)
+        # New event (different until) resets peak cleanly to 10,000
+        self.has("2026-01-04 08:00:00", bot="t", 活動代幣={"value": 4250, "need": 10000, "until": until2})
+        token2 = data.status_view(self.records, "t", self.root)["tokens"][0]
+        self.assertEqual((token2["total"], token2["spent"], token2["done"], token2["pct"]), (10000, 0, 4250, 42))
+
     def test_stopped_by_the_user_is_not_a_failure(self):
         self.run_of(("start", True))
         run_id = self.records.start_run("t")
@@ -627,12 +650,19 @@ class SettingsTest(Pages):
         page = self.web.get("/bots/t/settings").text
         self.assertIn('name="repeat_times"', page)
         self.assertRegex(page, r'<option selected value="3">3 場</option>')
+        self.assertIn('value="until_done">打到換晒為止</option>', page)
         self.records.end_run(self.records.start_run("t"), "ok")
         answer = self.post("/bots/t/settings", **self.form(repeat_times="2"))
         self.assertIn("已儲存", answer.text)
         self.assertEqual(self.raw()["repeat"]["times"], 2)
         self.assertIn("times = 2  # default rounds", self.file.read_text(encoding="utf-8"))
-        for bad in ("6", "-1", "abc"):
+        # Switch to until_done and verify comment preserved and option selected
+        answer2 = self.post("/bots/t/settings", **self.form(repeat_times="until_done"))
+        self.assertIn("已儲存", answer2.text)
+        self.assertEqual(self.raw()["repeat"]["times"], "until_done")
+        self.assertIn('times = "until_done"  # default rounds', self.file.read_text(encoding="utf-8"))
+        self.assertRegex(self.web.get("/bots/t/settings").text, r'<option selected value="until_done">打到換晒為止</option>')
+        for bad in ("6", "-1", "abc", "forever"):
             self.assertEqual(self.post("/bots/t/settings", **self.form(repeat_times=bad)).status_code, 409, bad)
 
 

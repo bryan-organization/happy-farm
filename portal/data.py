@@ -56,10 +56,33 @@ def task_status(row) -> str:
     return "unchecked" if row["status"] == "ok" and row["checked"] != DONE else row["status"]
 
 
-def status_view(records: Records, bot_id: str) -> dict:
+def sibling_bots(root: Path | None, bot_id: str) -> list[str]:
+    """All bot ids sharing the same game package (e.g. gakuen and gakuen_event)."""
+    if root is None or bot_id == BLUE_ARCHIVE:
+        return [bot_id]
+    path = root / "bots" / f"{bot_id}.toml"
+    try:
+        package = tomllib.loads(path.read_text(encoding="utf-8")).get("package")
+    except (OSError, ValueError):
+        return [bot_id]
+    if not package:
+        return [bot_id]
+    siblings = []
+    for candidate in sorted((root / "bots").glob("*.toml")):
+        try:
+            if tomllib.loads(candidate.read_text(encoding="utf-8")).get("package") == package:
+                siblings.append(candidate.stem)
+        except (OSError, ValueError):
+            continue
+    return siblings if bot_id in siblings else [bot_id]
+
+
+def status_view(records: Records, bot_id: str, root: Path | None = None) -> dict:
     """What the player has, with the time of the newest reading. Something that could not be read then has its own,
     older time. Event tokens are read together, so only the newest ones belong to the event of now."""
-    today, found = f"{datetime.now():%Y-%m-%d}", records.newest_status(bot_id)
+    group = sibling_bots(root, bot_id)
+    today, found = f"{datetime.now():%Y-%m-%d}", records.newest_status(group)
+    peaks = records.event_peaks(group)
     event = max((v["when"] for name, v in found.items() if name.startswith(EVENT_TOKEN)), default="")
     items = [{"max": None, "need": None, "until": "", **value, "name": name} for name, value in found.items()
              if not name.startswith(EVENT_TOKEN) or (value["when"] == event and value.get("until", today) >= today)]
@@ -68,7 +91,16 @@ def status_view(records: Records, bot_id: str) -> dict:
     when = max((i["when"] for i in items), default="")
     for item in items:
         item["old"] = item["when"] != when
-        item["enough"] = item["need"] is not None and item["value"] >= item["need"]
+        item["enough"] = item["need"] is not None and item["value"] is not None and item["value"] >= item["need"]
+        if item["name"].startswith(EVENT_TOKEN) and item["value"] is not None and item["need"] is not None:
+            peak = peaks.get((item["name"], item["until"]), item["need"]) if item["until"] else item["need"]
+            total = max(peak, item["need"])
+            spent = total - item["need"]
+            done = spent + min(item["value"], item["need"])
+            pct = round(done * 100 / total) if total > 0 else 100
+            item.update({"total": total, "spent": spent, "done": done, "pct": pct})
+        else:
+            item.update({"total": None, "spent": 0, "done": None, "pct": None})
     return {"when": when, "numbers": [i for i in items if not i["name"].startswith(EVENT_TOKEN)],
             "tokens": [i for i in items if i["name"].startswith(EVENT_TOKEN)]}
 
@@ -93,7 +125,7 @@ def refused(records: Records, target: str) -> str:
 def bot_view(root: Path, records: Records, bot_id: str) -> dict:
     now = datetime.now()
     view = {"id": bot_id, "name": bot_id, "problem": "", "tasks": [], "refused": refused(records, bot_id),
-            "has": status_view(records, bot_id)}
+            "has": status_view(records, bot_id, root)}
     try:
         bot = load_bot(bot_id, root)
     except (ConfigError, KeyError, ValueError, OSError) as error:

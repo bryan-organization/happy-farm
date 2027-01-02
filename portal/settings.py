@@ -13,7 +13,7 @@ from pathlib import Path
 
 import tomlkit
 
-from runner.config import MAX_REPEAT_TIMES, ROOT
+from runner.config import MAX_REPEAT_TIMES, ROOT, UNTIL_DONE
 
 MAX_LIMIT = 3 * 3600   # the scheduler ends a run after that
 KEEP_BACKUPS = 50
@@ -83,8 +83,12 @@ def wanted(form, current: dict) -> dict:
         tasks.append({**task, "options": options,
                       "enabled": task["enabled"] if task["fixed"] else f"enabled-{i}" in form,
                       "limit": _number(form, f"limit-{i}", f"{task['name']}嘅時限", 10, MAX_LIMIT, empty=True)})
-    repeat_times = (_number(form, "repeat_times", "每日最多場數", 0, MAX_REPEAT_TIMES)
-                    if current.get("repeat_times") is not None else None)
+    if current.get("repeat_times") is not None:
+        raw_repeat = form.get("repeat_times", "").strip()
+        repeat_times = (UNTIL_DONE if raw_repeat == UNTIL_DONE
+                        else _number(form, "repeat_times", "每日最多場數", 0, MAX_REPEAT_TIMES))
+    else:
+        repeat_times = None
     return {**current, "tasks": tasks, "scheduled": scheduled, "daily_time": daily,
             "repeat_times": repeat_times,
             "limit": _number(form, "limit", "預設時限", 10, MAX_LIMIT),
